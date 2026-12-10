@@ -1,36 +1,56 @@
 #include "uhf_module.h"
 #include "uhf_module_cmd.h"
 
-#define DELAY_MS  100
-#define WAIT_TICK 4000 // max wait time in between each byte
+#define M100_REPLY_TIMEOUT_MS 300U
+#define M100_HEADER_SIZE      5U
+#define M100_FRAME_OVERHEAD   (M100_HEADER_SIZE + 2U)
 
-static M100ResponseType setup_and_send_rx(M100Module* module, uint8_t* cmd, size_t cmd_length) {
+// Accumulate into a linear frame, using the same deadline for the header and payload.
+static bool m100_receive_until(UHFUart* uart, size_t size, uint32_t start_tick) {
+    Buffer* buffer = uart->buffer;
+    const uint32_t timeout = furi_ms_to_ticks(M100_REPLY_TIMEOUT_MS);
+    while(buffer->size < size) {
+        uint32_t elapsed = furi_get_tick() - start_tick;
+        if(elapsed >= timeout) return false;
+        size_t received = furi_stream_buffer_receive(
+            uart->rx_stream, buffer->data + buffer->size, size - buffer->size, timeout - elapsed);
+        if(!received) return false;
+        buffer->size += received;
+    }
+    return true;
+}
+
+static M100ResponseType setup_and_send_rx(M100Module* module, const uint8_t* cmd, size_t cmd_length) {
     UHFUart* uart = module->uart;
     Buffer* buffer = uart->buffer;
-    // clear buffer
-    uhf_buffer_reset(buffer);
-    // send cmd
+    furi_stream_buffer_reset(uart->rx_stream);
     uhf_uart_send_wait(uart, cmd, cmd_length);
-    // wait for response by polling
-    while(!uhf_is_buffer_closed(buffer) && !uhf_uart_tick(uart)) {
+    uint32_t start_tick = furi_get_tick();
+    for(;;) {
+        uhf_buffer_reset(buffer);
+        if(!m100_receive_until(uart, 1, start_tick)) return M100EmptyResponse;
+        uint8_t* data = buffer->data;
+        if(data[0] != FRAME_START) continue;
+        if(!m100_receive_until(uart, M100_HEADER_SIZE, start_tick)) return M100ValidationFail;
+        size_t length = M100_FRAME_OVERHEAD + ((size_t)data[3] << 8) + data[4];
+        if(length > buffer->capacity || !m100_receive_until(uart, length, start_tick)) {
+            return M100ValidationFail;
+        }
+        if(data[length - 1] != FRAME_END) return M100ValidationFail;
+        if(checksum(data + 1, length - 3) != data[length - 2]) return M100ChecksumFail;
+        if(data[1] != 0x01 && data[1] != 0x02) continue;
+        if(data[2] != cmd[2] && data[2] != 0xFF) continue;
+        // A late identification reply can belong to the previous selector.
+        if(data[2] == CMD_HW_VERSION.cmd[2] &&
+           (length <= M100_FRAME_OVERHEAD || data[5] != cmd[5])) continue;
+        return M100SuccessResponse;
     }
-    // reset tick
-    uhf_uart_tick_reset(uart);
-    // Validation Checks
-    uint8_t* data = uhf_buffer_get_data(buffer);
-    size_t length = uhf_buffer_get_size(buffer);
-    // check if size > 0
-    if(!length) return M100EmptyResponse;
-    // check if data is valid
-    if(data[0] != FRAME_START || data[length - 1] != FRAME_END) return M100ValidationFail;
-    // check if checksum is correct
-    if(checksum(data + 1, length - 3) != data[length - 2]) return M100ChecksumFail;
-    return M100SuccessResponse;
 }
 
 M100ModuleInfo* m100_module_info_alloc() {
-    M100ModuleInfo* module_info = (M100ModuleInfo*)malloc(sizeof(M100ModuleInfo));
-    return module_info;
+    M100ModuleInfo* info = malloc(sizeof(M100ModuleInfo));
+    *info = (M100ModuleInfo){0};
+    return info;
 }
 
 void m100_module_info_free(M100ModuleInfo* module_info) {
@@ -84,38 +104,36 @@ uint16_t crc16_genibus(const uint8_t* data, size_t length) {
     return crc ^ 0xFFFF; // Post-inversion
 }
 
-char* _m100_info_helper(M100Module* module, char** info) {
-    if(!uhf_buffer_get_size(module->uart->buffer)) return NULL;
-    uint8_t* data = uhf_buffer_get_data(module->uart->buffer);
-    uint16_t payload_len = data[3];
-    payload_len = (payload_len << 8) + data[4];
-    FuriString* temp_str = furi_string_alloc();
-    for(int i = 0; i < payload_len; i++) {
-        furi_string_cat_printf(temp_str, "%c", data[6 + i]);
+static char* m100_get_info(M100Module* module, const Command* command, char** value) {
+    if(setup_and_send_rx(module, command->cmd, command->length) != M100SuccessResponse) {
+        return NULL;
     }
-    if(*info == NULL) {
-        *info = (char*)malloc(sizeof(char) * payload_len);
-    } else {
-        for(size_t i = 0; i < strlen(*info); i++) {
-            (*info)[i] = 0;
-        }
+    Buffer* buffer = module->uart->buffer;
+    if(buffer->data[1] != 0x01 || buffer->data[2] != command->cmd[2] ||
+       buffer->size <= M100_FRAME_OVERHEAD + 1U) {
+        return NULL;
     }
-    memcpy(*info, furi_string_get_cstr(temp_str), payload_len);
-    furi_string_free(temp_str);
-    return *info;
+
+    // The first payload byte is the selector. The text may omit a terminating NUL.
+    size_t text_len = buffer->size - M100_FRAME_OVERHEAD - 1U;
+    char* text = realloc(*value, text_len + 1U);
+    if(!text) return NULL;
+    memcpy(text, buffer->data + M100_HEADER_SIZE + 1U, text_len);
+    text[text_len] = '\0';
+    *value = text;
+    return text[0] ? text : NULL;
 }
 
 char* m100_get_hardware_version(M100Module* module) {
-    setup_and_send_rx(module, (uint8_t*)&CMD_HW_VERSION.cmd[0], CMD_HW_VERSION.length);
-    return _m100_info_helper(module, &module->info->hw_version);
+    return m100_get_info(module, &CMD_HW_VERSION, &module->info->hw_version);
 }
+
 char* m100_get_software_version(M100Module* module) {
-    setup_and_send_rx(module, (uint8_t*)&CMD_SW_VERSION.cmd[0], CMD_SW_VERSION.length);
-    return _m100_info_helper(module, &module->info->sw_version);
+    return m100_get_info(module, &CMD_SW_VERSION, &module->info->sw_version);
 }
+
 char* m100_get_manufacturers(M100Module* module) {
-    setup_and_send_rx(module, (uint8_t*)&CMD_MANUFACTURERS.cmd[0], CMD_MANUFACTURERS.length);
-    return _m100_info_helper(module, &module->info->manufacturer);
+    return m100_get_info(module, &CMD_MANUFACTURERS, &module->info->manufacturer);
 }
 
 M100ResponseType m100_single_poll(M100Module* module, UHFTag* uhf_tag) {
