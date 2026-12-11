@@ -4,6 +4,10 @@
 #define M100_REPLY_TIMEOUT_MS 300U
 #define M100_HEADER_SIZE      5U
 #define M100_FRAME_OVERHEAD   (M100_HEADER_SIZE + 2U)
+// header + access pwd/bank/addr/word count + crc/pc + bank data + checksum/end
+#define M100_WRITE_CMD_MAX (M100_HEADER_SIZE + 9U + 4U + MAX_BANK_SIZE + 2U)
+// Mask length is a single byte holding the bit count.
+#define M100_SELECT_MASK_MAX_BYTES 31U
 
 // Accumulate into a linear frame, using the same deadline for the header and payload.
 static bool m100_receive_until(UHFUart* uart, size_t size, uint32_t start_tick) {
@@ -62,6 +66,7 @@ void m100_module_info_free(M100ModuleInfo* module_info) {
 
 M100Module* m100_module_alloc() {
     M100Module* module = (M100Module*)malloc(sizeof(M100Module));
+    *module = (M100Module){0};
     module->transmitting_power = DEFAULT_TRANSMITTING_POWER;
     module->region = DEFAULT_WORKING_REGION;
     module->info = m100_module_info_alloc();
@@ -141,12 +146,21 @@ M100ResponseType m100_single_poll(M100Module* module, UHFTag* uhf_tag) {
         setup_and_send_rx(module, (uint8_t*)&CMD_SINGLE_POLLING.cmd[0], CMD_SINGLE_POLLING.length);
     if(rp_type != M100SuccessResponse) return rp_type;
     uint8_t* data = uhf_buffer_get_data(module->uart->buffer);
+    size_t frame_size = uhf_buffer_get_size(module->uart->buffer);
+    // error frame (e.g. 0x15 = no tag in field)
+    if(data[2] == 0xFF) return M100NoTagResponse;
+    // need at least RSSI + PC + CRC
+    if(frame_size < M100_FRAME_OVERHEAD + 5U) return M100ValidationFail;
     uint16_t pc = data[6];
     uint16_t crc = 0;
     // mask out epc length from protocol control
     size_t epc_len = pc;
     epc_len >>= 3;
     epc_len *= 2;
+    // header(5) + rssi(1) + pc(2) + epc + crc(2) + checksum/end(2)
+    if(epc_len > MAX_BANK_SIZE || 8U + epc_len + 2U + 2U > frame_size) {
+        return M100ValidationFail;
+    }
     // get protocol control
     pc <<= 8;
     pc += data[7];
@@ -167,6 +181,9 @@ M100ResponseType m100_set_select(M100Module* module, UHFTag* uhf_tag) {
     uint8_t cmd[MAX_BUFFER_SIZE];
     size_t cmd_length = CMD_SET_SELECT_PARAMETER.length;
     size_t mask_length_bytes = uhf_tag->epc->size;
+    if(mask_length_bytes > M100_SELECT_MASK_MAX_BYTES) {
+        mask_length_bytes = M100_SELECT_MASK_MAX_BYTES;
+    }
     size_t mask_length_bits = mask_length_bytes * 8;
     // payload len == sel param len + ptr len + mask len + epc len
     size_t payload_len = 7 + mask_length_bytes;
@@ -192,7 +209,7 @@ M100ResponseType m100_set_select(M100Module* module, UHFTag* uhf_tag) {
     // end frame
     cmd[cmd_length - 1] = FRAME_END;
 
-    M100ResponseType rp_type = setup_and_send_rx(module, cmd, 12 + mask_length_bytes + 3);
+    M100ResponseType rp_type = setup_and_send_rx(module, cmd, cmd_length);
 
     if(rp_type != M100SuccessResponse) return rp_type;
 
@@ -271,7 +288,12 @@ M100ResponseType m100_read_label_data_storage(
     }
 
     size_t ptr_offset = 5 /*<-ptr offset*/ + uhf_tag_get_epc_size(uhf_tag) + 3 /*<-pc + ul*/;
+    size_t frame_size = uhf_buffer_get_size(module->uart->buffer);
+    if(payload_len < ptr_offset - 5 || ptr_offset + 2 > frame_size) return M100ValidationFail;
     size_t bank_data_length = payload_len - (ptr_offset - 5 /*dont include the offset*/);
+    if(bank_data_length > MAX_BANK_SIZE || ptr_offset + bank_data_length + 2 > frame_size) {
+        return M100ValidationFail;
+    }
 
     if(bank == TIDBank) {
         uhf_tag_set_tid(uhf_tag, data + ptr_offset, bank_data_length);
@@ -289,7 +311,7 @@ M100ResponseType m100_write_label_data_storage(
     BankType bank,
     uint16_t source_address,
     uint32_t access_pwd) {
-    uint8_t cmd[MAX_BUFFER_SIZE];
+    uint8_t cmd[M100_WRITE_CMD_MAX];
     size_t cmd_length = CMD_WRITE_LABEL_DATA_STORE.length;
     memcpy(cmd, CMD_WRITE_LABEL_DATA_STORE.cmd, cmd_length);
     uint16_t payload_len = 9;
@@ -315,6 +337,11 @@ M100ResponseType m100_write_label_data_storage(
         data_length = uhf_tag_get_user_size(saved_tag);
         // set data
         memcpy(cmd + 14, uhf_tag_get_user(saved_tag), uhf_tag_get_user_size(saved_tag));
+    } else if(bank == TIDBank) {
+        payload_len += uhf_tag_get_tid_size(saved_tag);
+        data_length = uhf_tag_get_tid_size(saved_tag);
+        // set data
+        memcpy(cmd + 14, uhf_tag_get_tid(saved_tag), uhf_tag_get_tid_size(saved_tag));
     }
     // set payload length
     cmd[3] = (payload_len >> 8) & 0xFF;

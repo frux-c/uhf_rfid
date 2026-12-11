@@ -1,7 +1,7 @@
 #include "../uhf_app_i.h"
 #include "../uhf_module.h"
 
-char* yes_no[] = {"No", "Yes"};
+static const char* yes_no[] = {"No", "Yes"};
 
 void uhf_settings_set_module_baudrate(VariableItem* item) {
     M100Module* module = variable_item_get_context(item);
@@ -94,7 +94,7 @@ uint8_t uhf_settings_get_module_baudrate_index(M100Module* module) {
 }
 
 uint8_t uhf_settings_get_module_power_index(M100Module* module) {
-    for(uint8_t i = 0; i < BAUD_RATES_COUNT; i++) {
+    for(uint8_t i = 0; i < POWER_DBM_COUNT; i++) {
         if(POWER_DBM[i] == module->transmitting_power) {
             return i;
         }

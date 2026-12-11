@@ -80,7 +80,7 @@ void uhf_scene_read_tag_success_on_enter(void* ctx) {
 bool uhf_scene_read_tag_success_on_event(void* ctx, SceneManagerEvent event) {
     UHFApp* uhf_app = ctx;
     bool consumed = false;
-    if(event.event == SceneManagerEventTypeBack) {
+    if(event.type == SceneManagerEventTypeBack) {
         uhf_app->worker->state = UHFWorkerStateStop;
     }
     if(event.type == SceneManagerEventTypeCustom) {

@@ -1,9 +1,8 @@
 #include "../uhf_app_i.h"
 
-FuriString* temp_str;
+static FuriString* temp_str;
 
 void uhf_scene_module_info_callback_event(UHFWorkerEvent event, void* ctx) {
-    UNUSED(ctx);
     UHFApp* uhf_app = ctx;
     if(event == UHFWorkerEventSuccess) uhf_app->device_verified = true;
 
@@ -31,7 +30,7 @@ void uhf_scene_module_info_on_enter(void* ctx) {
 bool uhf_scene_module_info_on_event(void* ctx, SceneManagerEvent event) {
     UHFApp* uhf_app = ctx;
     bool consumed = false;
-    if(event.event == SceneManagerEventTypeBack) {
+    if(event.type == SceneManagerEventTypeBack) {
         uhf_app->worker->state = UHFWorkerStateStop;
     } else if(event.type == SceneManagerEventTypeCustom) {
         if(event.event == GuiButtonTypeRight) {

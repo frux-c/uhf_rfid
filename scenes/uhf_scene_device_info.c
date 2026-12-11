@@ -73,7 +73,7 @@ void change_view_on_event(UHFApp* uhf_app) {
         break;
     }
 
-    furi_string_cat_printf(furi_temp_str, "Length: %d bytes", length);
+    furi_string_cat_printf(furi_temp_str, "Length: %u bytes", (unsigned)length);
 
     widget_add_string_element(
         uhf_app->widget,
