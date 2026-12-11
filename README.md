@@ -68,22 +68,37 @@ To run this application on FlipperZero, you will need:
 
 1. Ensure you have set up your FlipperZero device with the YRM100 module properly. You can also read more about how to setup the module from the [Md5Stack Docs page](http://docs.m5stack.com/en/unit/uhf_rfid).
    ![wiring diagram](https://static-cdn.m5stack.com/resource/docs/products/unit/uhf_rfid/uhf_rfid_sch_01.webp)
-2. Clone this repository to the `applications_user` folder of your flipper firmware of your choice
-3. If you have VSCode setup with your flipper firmware.
-   - ### Windows
-     1. Press `Ctrl+Shift+B` on vscode while in the uhf_app folder
-     2. Select the `Launch App on Flipper` option. And watch as the app launches on your flipper
-     - If you don't have vscode setup you can use the cli command `./fbt COMPACT=1 DEBUG=0 launch APPSRC=applications_user\uhf_rfid`
-   - ### MacOS
-     ... tbd
+2. Install the app, either from a prebuilt `.fap` or by building it yourself (below).
+
+### Installing a prebuilt `.fap`
+
+Copy `uhf_rfid.fap` to `SD Card/apps/GPIO/` on the Flipper (for example with [qFlipper](https://flipperzero.one/update)), then open it from **Apps → GPIO**.
+
+A `.fap` only runs on the firmware API it was built for. If the Flipper shows **"API too old"** or **"API mismatch"**, the file was built for a different firmware version than yours: either update your firmware to match, or build the app yourself for your firmware as described next.
+
+### Building it yourself (Windows, macOS, Linux)
+
+The easiest way is [uFBT](https://pypi.org/project/ufbt/), which needs only Python 3:
+
+```sh
+python3 -m pip install --upgrade ufbt
+ufbt update --channel=release   # SDK for the official release firmware
+git clone https://github.com/frux-c/uhf_rfid.git
+cd uhf_rfid
+ufbt launch                     # builds, installs and starts the app over USB
+```
+
+If you run a custom firmware (Unleashed, Momentum, ...), point `ufbt update` at that firmware's SDK instead (see its documentation), so the app is built for the same API. `ufbt` alone builds the `.fap` into `dist/` without installing it.
+
+With a full firmware checkout, you can instead clone this repository into its `applications_user` folder and run `./fbt launch APPSRC=applications_user/uhf_rfid` (Windows: `fbt.cmd`, or `Ctrl+Shift+B` → `Launch App on Flipper` in VSCode).
 
 ## Usage
 
-1. Power on your FlipperZero device.
-2. Connect the uhf module to the flipper via gpio.
-3. Navigate to the UHF RFID app on FlipperZero's menu.
-4. Currently Read for EPC, TID, USER Banks are supported, as well as saving and Writing EPC, USER Banks
-   ... will further update this page as it development goes
+1. Connect the UHF module to the Flipper's GPIO (5V, GND, TX, RX) and open **Apps → GPIO → [YRM100] UHF RFID**. The app turns on the 5V pin and shows the module info.
+2. **Read Tag** reads one tag: EPC, TID, User and (if not locked) the reserved bank's passwords. The result screen shows the chip type when it can be identified from the TID. **Save** stores it; **More → Info** shows every bank.
+3. **Read Multiple** lists every tag in range with how often each was seen; pick one to read it in full.
+4. **Saved** opens a stored tag to view, write onto another tag, or delete.
+5. **Settings** sets baud rate, RF power, region, frequency hopping, and which banks a write copies (EPC by default).
 
 ## Contributions
 

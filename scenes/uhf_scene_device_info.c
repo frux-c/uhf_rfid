@@ -71,6 +71,17 @@ static void uhf_scene_device_info_render(UHFApp* uhf_app) {
         uhf_format_pc_crc(temp_str, uhf_tag);
         if(size) furi_string_push_back(temp_str, '\n');
     }
+    UHFTagChip chip;
+    if(bank == UHFTagInfoTID && uhf_tag_get_chip(uhf_tag, &chip)) {
+        if(chip.vendor && chip.model) {
+            furi_string_printf(temp_str, "\e#%s %s\n", chip.vendor, chip.model);
+        } else if(chip.vendor) {
+            furi_string_printf(temp_str, "\e#%s\n", chip.vendor);
+        } else {
+            furi_string_set(temp_str, "\e#Unknown chip\n");
+        }
+        furi_string_cat_printf(temp_str, "\e*MDID %03X  TMN %03X\n", chip.mdid, chip.tmn);
+    }
     if(bank == UHFTagInfoReserved) {
         if(size) {
             const uint8_t* kill = uhf_tag_get_kill_pwd(uhf_tag);

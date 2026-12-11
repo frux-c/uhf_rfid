@@ -1,7 +1,7 @@
 #include "../uhf_app_i.h"
 
 /*
- *  Read Success      96-bit
+ *  Monza R6-P        96-bit   (chip from the TID, else "Read Success")
  *  PC 3000  CRC 1A2B
  *  ─────────────────────────
  *  E280 1160 6000 0209     ▲  (Up/Down scrolls long EPCs)
@@ -24,7 +24,10 @@ void uhf_scene_read_tag_success_on_enter(void* ctx) {
     Widget* widget = uhf_app->widget;
     FuriString* temp_str = furi_string_alloc();
 
-    widget_add_string_element(widget, 2, 1, AlignLeft, AlignTop, FontPrimary, "Read Success");
+    UHFTagChip chip;
+    const char* title = uhf_tag_get_chip(uhf_tag, &chip) ? uhf_tag_chip_short_name(&chip) : NULL;
+    widget_add_string_element(
+        widget, 2, 1, AlignLeft, AlignTop, FontPrimary, title ? title : "Read Success");
     furi_string_printf(temp_str, "%u-bit", (unsigned)(uhf_tag_get_epc_size(uhf_tag) * 8));
     widget_add_string_element(
         widget, 126, 2, AlignRight, AlignTop, FontSecondary, furi_string_get_cstr(temp_str));

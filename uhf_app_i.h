@@ -18,6 +18,7 @@
 #include "uhf_app.h"
 #include "uhf_worker.h"
 #include "uhf_device.h"
+#include "uhf_tag_chip.h"
 #include "scenes/uhf_scene.h"
 
 #include <storage/storage.h>
