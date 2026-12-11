@@ -51,8 +51,6 @@ static bool uhf_device_save_file(
         // Write header
         if(!flipper_format_write_header_cstr(file, uhf_file_header, uhf_file_version)) break;
 
-        // Reserved bank might be added
-        // todo : maybe
         uint32_t temp_arr[1];
         uint8_t temp_arr2[2];
         // write pc
@@ -84,6 +82,18 @@ static bool uhf_device_save_file(
                uhf_tag_get_user(uhf_tag),
                uhf_tag_get_user_size(uhf_tag)))
             break;
+        // write reserved bank, only when it was readable
+        if(uhf_tag_is_reserved_valid(uhf_tag)) {
+            if(!flipper_format_write_hex(
+                   file, UHF_KILL_PWD_LABEL, uhf_tag_get_kill_pwd(uhf_tag), UHF_PASSWORD_BYTES))
+                break;
+            if(!flipper_format_write_hex(
+                   file,
+                   UHF_ACCESS_PWD_LABEL,
+                   uhf_tag_get_access_pwd(uhf_tag),
+                   UHF_PASSWORD_BYTES))
+                break;
+        }
         saved = true;
     } while(0);
 
@@ -98,10 +108,7 @@ static bool uhf_device_save_file(
 bool uhf_device_save(UHFDevice* dev, const char* dev_name) {
     return uhf_device_save_file(
         dev, dev_name, STORAGE_APP_DATA_PATH_PREFIX, UHF_APP_EXTENSION, true);
-
-    return false;
 }
-// uncomment
 
 static bool uhf_device_load_data(UHFDevice* dev, FuriString* path, bool show_dialog) {
     bool parsed = false;
@@ -111,7 +118,6 @@ static bool uhf_device_load_data(UHFDevice* dev, FuriString* path, bool show_dia
     temp_str = furi_string_alloc();
     bool deprecated_version = false;
     UHFTag* uhf_tag = uhf_tag_alloc();
-    uhf_tag_reset(uhf_tag);
     uint32_t temp_arr[1];
     if(dev->loading_cb) {
         dev->loading_cb(dev->loading_cb_ctx, true);
@@ -136,7 +142,7 @@ static bool uhf_device_load_data(UHFDevice* dev, FuriString* path, bool show_dia
         uhf_tag_set_epc_crc(uhf_tag, (temp_arr2[0] << 8) + temp_arr2[1]);
         // read epc
         if(!flipper_format_read_uint32(file, UHF_EPC_BANK_LENGTH_LABEL, temp_arr, 1)) break;
-        if(temp_arr[0] > MAX_BANK_SIZE) break;
+        if(temp_arr[0] > UHF_EPC_MAX_BYTES) break;
         uhf_tag_set_epc_size(uhf_tag, temp_arr[0]);
         if(!flipper_format_read_hex(
                file, UHF_EPC_BANK_LABEL, uhf_tag_get_epc(uhf_tag), uhf_tag_get_epc_size(uhf_tag)))
@@ -144,14 +150,14 @@ static bool uhf_device_load_data(UHFDevice* dev, FuriString* path, bool show_dia
 
         // read tid
         if(!flipper_format_read_uint32(file, UHF_TID_BANK_LENGTH_LABEL, temp_arr, 1)) break;
-        if(temp_arr[0] > MAX_BANK_SIZE) break;
+        if(temp_arr[0] > UHF_BANK_MAX_BYTES) break;
         uhf_tag_set_tid_size(uhf_tag, temp_arr[0]);
         if(!flipper_format_read_hex(
                file, UHF_TID_BANK_LABEL, uhf_tag_get_tid(uhf_tag), uhf_tag_get_tid_size(uhf_tag)))
             break;
         // read user
         if(!flipper_format_read_uint32(file, UHF_USER_BANK_LENGTH_LABEL, temp_arr, 1)) break;
-        if(temp_arr[0] > MAX_BANK_SIZE) break;
+        if(temp_arr[0] > UHF_BANK_MAX_BYTES) break;
         uhf_tag_set_user_size(uhf_tag, temp_arr[0]);
         if(!flipper_format_read_hex(
                file,
@@ -159,6 +165,15 @@ static bool uhf_device_load_data(UHFDevice* dev, FuriString* path, bool show_dia
                uhf_tag_get_user(uhf_tag),
                uhf_tag_get_user_size(uhf_tag)))
             break;
+        // read reserved bank (optional, older files don't have it)
+        uint8_t pwd[UHF_PASSWORD_BYTES];
+        if(flipper_format_read_hex(file, UHF_KILL_PWD_LABEL, pwd, UHF_PASSWORD_BYTES)) {
+            uhf_tag_set_kill_pwd(uhf_tag, pwd);
+            if(flipper_format_read_hex(file, UHF_ACCESS_PWD_LABEL, pwd, UHF_PASSWORD_BYTES)) {
+                uhf_tag_set_access_pwd(uhf_tag, pwd);
+                uhf_tag_set_reserved_valid(uhf_tag, true);
+            }
+        }
 
         parsed = true;
     } while(false);

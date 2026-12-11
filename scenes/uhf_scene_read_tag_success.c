@@ -55,8 +55,12 @@ bool uhf_scene_read_tag_success_on_event(void* ctx, SceneManagerEvent event) {
     UHFApp* uhf_app = ctx;
     bool consumed = false;
     if(event.type == SceneManagerEventTypeBack) {
+        // back to the multi-read list if the tag was picked from one
         consumed = scene_manager_search_and_switch_to_previous_scene(
-            uhf_app->scene_manager, UHFSceneStart);
+            uhf_app->scene_manager,
+            scene_manager_has_previous_scene(uhf_app->scene_manager, UHFSceneReadMultiple) ?
+                UHFSceneReadMultiple :
+                UHFSceneStart);
     } else if(event.type == SceneManagerEventTypeCustom) {
         if(event.event == GuiButtonTypeLeft) {
             // back to the read scene, which starts detecting again

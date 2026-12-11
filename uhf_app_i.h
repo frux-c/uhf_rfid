@@ -42,10 +42,21 @@ enum UHFCustomEvent {
     UHFCustomEventViewExit,
     UHFCustomEventWorkerExit,
     UHFCustomEventWorkerFail,
-    UHFCustomEventByteInputDone,
     UHFCustomEventTextInputDone,
-    UHFCustomEventSceneSettingLock,
+    UHFCustomEventTagListChanged,
 };
+
+// Scene state of UHFSceneReadTag: what the read scene reads
+typedef enum {
+    UHFReadModeSingle, // poll for any tag
+    UHFReadModeSelected, // the tag picked from a multi-read (worker target)
+} UHFReadMode;
+
+// Scene state of UHFSceneReadMultiple: whether entering starts a new list
+typedef enum {
+    UHFReadMultipleFresh,
+    UHFReadMultipleResume,
+} UHFReadMultipleState;
 
 typedef enum {
     EventTypeTick,

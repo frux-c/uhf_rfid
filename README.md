@@ -37,22 +37,25 @@ Adding options like settings the access password, baud rate, rf power, channel, 
   - [x] EPC Bank
   - [x] TID Bank
   - [x] USER Bank
+  - [x] Reserved Bank (kill/access passwords, when not locked)
 - [x] View saved UHF RFID tags
 - [x] Write Single UHF RFID tag
   - [x] EPC Bank
   - [ ] TID Bank (Not Supported if locked)
   - [x] USER Bank
+  - [x] Passwords (copied from the saved tag, off by default)
 - [ ] Change Module setting parameters **(In Progress)**
   - [x] Set Baudrates
   - [x] Set RF Power
   - [x] Set Region
+  - [x] Set Frequency Hopping
   - [ ] Set/Reset Access Password
   - [ ] Set Kill Password
   - [ ] Kill Tag
 - [ ] Edit/Create new data to write.
 - Extras
-  - [ ] Read multiple tags at once
-  - [ ] View multiple on a list view
+  - [x] Read multiple tags at once
+  - [x] View multiple on a list view
 
 ## Requirements
 

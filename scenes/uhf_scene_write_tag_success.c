@@ -18,15 +18,21 @@ void uhf_scene_write_tag_success_widget_callback(GuiButtonType result, InputType
     }
 }
 
-static void uhf_scene_write_tag_success_format_banks(FuriString* out, M100Module* module) {
+static void uhf_scene_write_tag_success_format_banks(
+    FuriString* out,
+    M100Module* module,
+    UHFTag* uhf_tag) {
     const struct {
         WriteMask mask;
         const char* name;
-    } banks[] = {{WRITE_EPC, "EPC"}, {WRITE_TID, "TID"}, {WRITE_USER, "User"}};
+    } banks[] = {
+        {WRITE_EPC, "EPC"}, {WRITE_TID, "TID"}, {WRITE_USER, "User"}, {WRITE_RESERVED, "Pwds"}};
     furi_string_set(out, "Wrote:");
     bool first = true;
     for(size_t i = 0; i < COUNT_OF(banks); i++) {
         if(!m100_is_write_mask_enabled(module, banks[i].mask)) continue;
+        // passwords are only written when the source tag had them
+        if(banks[i].mask == WRITE_RESERVED && !uhf_tag_is_reserved_valid(uhf_tag)) continue;
         furi_string_cat_printf(out, first ? " %s" : " + %s", banks[i].name);
         first = false;
     }
@@ -40,7 +46,7 @@ void uhf_scene_write_tag_success_on_enter(void* ctx) {
     FuriString* temp_str = furi_string_alloc();
 
     widget_add_string_element(widget, 2, 1, AlignLeft, AlignTop, FontPrimary, "Write Success");
-    uhf_scene_write_tag_success_format_banks(temp_str, uhf_app->worker->module);
+    uhf_scene_write_tag_success_format_banks(temp_str, uhf_app->worker->module, uhf_tag);
     widget_add_string_element(
         widget, 2, 13, AlignLeft, AlignTop, FontSecondary, furi_string_get_cstr(temp_str));
     widget_add_line_element(widget, 0, 23, 127, 23);

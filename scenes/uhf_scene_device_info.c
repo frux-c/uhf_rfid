@@ -6,18 +6,20 @@
  *  PC 3000  CRC 1A2B       ▲
  *  E280 1160 6000 0209     █  (Up/Down scrolls)
  *  1234 5678               ▼
- *  ◀ User              TID ▶   (Left/Right switches bank)
+ *  ◀ Pwds              TID ▶   (Left/Right switches bank)
  */
 
 typedef enum {
     UHFTagInfoEPC,
     UHFTagInfoTID,
     UHFTagInfoUser,
+    UHFTagInfoReserved,
     UHFTagInfoCount,
 } UHFTagInfo;
 
-static const char* const uhf_tag_info_titles[UHFTagInfoCount] = {"EPC Bank", "TID Bank", "User Bank"};
-static const char* const uhf_tag_info_names[UHFTagInfoCount] = {"EPC", "TID", "User"};
+static const char* const uhf_tag_info_titles[UHFTagInfoCount] =
+    {"EPC Bank", "TID Bank", "User Bank", "Passwords"};
+static const char* const uhf_tag_info_names[UHFTagInfoCount] = {"EPC", "TID", "User", "Pwds"};
 
 void uhf_scene_device_info_widget_callback(GuiButtonType result, InputType type, void* context) {
     UHFApp* uhf_app = context;
@@ -43,6 +45,10 @@ static void uhf_scene_device_info_render(UHFApp* uhf_app) {
         data = uhf_tag_get_user(uhf_tag);
         size = uhf_tag_get_user_size(uhf_tag);
         break;
+    case UHFTagInfoReserved:
+        data = NULL;
+        size = uhf_tag_is_reserved_valid(uhf_tag) ? 2 * UHF_PASSWORD_BYTES : 0;
+        break;
     default:
         data = uhf_tag_get_epc(uhf_tag);
         size = uhf_tag_get_epc_size(uhf_tag);
@@ -65,7 +71,25 @@ static void uhf_scene_device_info_render(UHFApp* uhf_app) {
         uhf_format_pc_crc(temp_str, uhf_tag);
         if(size) furi_string_push_back(temp_str, '\n');
     }
-    if(size) {
+    if(bank == UHFTagInfoReserved) {
+        if(size) {
+            const uint8_t* kill = uhf_tag_get_kill_pwd(uhf_tag);
+            const uint8_t* access = uhf_tag_get_access_pwd(uhf_tag);
+            furi_string_printf(
+                temp_str,
+                "\e*Kill   %02X%02X %02X%02X\n\e*Access %02X%02X %02X%02X",
+                kill[0],
+                kill[1],
+                kill[2],
+                kill[3],
+                access[0],
+                access[1],
+                access[2],
+                access[3]);
+        } else {
+            furi_string_cat_str(temp_str, "\ecLocked or not read");
+        }
+    } else if(size) {
         uhf_format_hex_words(temp_str, data, size);
     } else if(bank != UHFTagInfoEPC) {
         furi_string_cat_str(temp_str, "\ecEmpty or not readable");
