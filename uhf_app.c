@@ -23,6 +23,26 @@ char* convertToHexString(uint8_t* array, size_t length) {
     return str;
 }
 
+void uhf_format_hex_words(FuriString* out, const uint8_t* data, size_t size) {
+    for(size_t i = 0; i < size; i++) {
+        if(i % UHF_HEX_BYTES_PER_LINE == 0) {
+            if(i) furi_string_push_back(out, '\n');
+            furi_string_cat_str(out, "\e*");
+        } else if(i % 2 == 0) {
+            furi_string_push_back(out, ' ');
+        }
+        furi_string_cat_printf(out, "%02X", data[i]);
+    }
+}
+
+void uhf_format_pc_crc(FuriString* out, UHFTag* uhf_tag) {
+    furi_string_cat_printf(
+        out,
+        "PC %04X  CRC %04X",
+        uhf_tag_get_epc_pc(uhf_tag),
+        uhf_tag_get_epc_crc(uhf_tag));
+}
+
 bool uhf_custom_event_callback(void* ctx, uint32_t event) {
     furi_assert(ctx);
     UHFApp* uhf_app = ctx;
