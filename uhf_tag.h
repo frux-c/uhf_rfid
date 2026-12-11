@@ -10,10 +10,14 @@
 #define UHF_BANK_MAX_BYTES 128
 // Kill and access passwords are 32 bits each.
 #define UHF_PASSWORD_BYTES 4
+// RFU bank layout (TDS 9.2): kill password at bits 00h-1Fh, access password at
+// 20h-3Fh; anything after 3Fh is chip specific.
+#define UHF_RFU_KILL_OFFSET   0
+#define UHF_RFU_ACCESS_OFFSET UHF_PASSWORD_BYTES
 
 // Gen2 memory banks, as numbered on the air interface
 typedef enum {
-    ReservedBank,
+    RFUBank, // bank 00, "Reserved" in the Gen2 and GS1 specs
     EPCBank,
     TIDBank,
     UserBank
@@ -27,13 +31,6 @@ typedef struct {
     uint8_t data[UHF_EPC_MAX_BYTES];
 } UHFEpc;
 
-// Reserved bank: kill password (words 0-1) then access password (words 2-3)
-typedef struct {
-    bool valid; // false when the bank is locked or was not read
-    uint8_t kill_password[UHF_PASSWORD_BYTES];
-    uint8_t access_password[UHF_PASSWORD_BYTES];
-} UHFReservedBank;
-
 typedef struct {
     size_t size;
     uint8_t data[UHF_BANK_MAX_BYTES];
@@ -42,7 +39,7 @@ typedef struct {
 // EPC Gen2 tag with all memory banks, in a single allocation
 typedef struct {
     UHFEpc epc;
-    UHFReservedBank reserved;
+    UHFBank rfu; // empty when the bank is locked or was not read
     UHFBank tid;
     UHFBank user;
 } UHFTag;
@@ -63,9 +60,8 @@ void uhf_tag_free(UHFTag* uhf_tag);
 bool uhf_epc_equal(const UHFEpc* a, const UHFEpc* b);
 
 void uhf_tag_set_epc_id(UHFTag* uhf_tag, const UHFEpc* epc);
-void uhf_tag_set_kill_pwd(UHFTag* uhf_tag, const uint8_t* data_in);
-void uhf_tag_set_access_pwd(UHFTag* uhf_tag, const uint8_t* data_in);
-void uhf_tag_set_reserved_valid(UHFTag* uhf_tag, bool valid);
+void uhf_tag_set_rfu(UHFTag* uhf_tag, const uint8_t* data_in, size_t size);
+void uhf_tag_set_rfu_size(UHFTag* uhf_tag, size_t size);
 void uhf_tag_set_epc_pc(UHFTag* uhf_tag, uint16_t pc);
 void uhf_tag_set_epc_crc(UHFTag* uhf_tag, uint16_t crc);
 void uhf_tag_set_epc(UHFTag* uhf_tag, const uint8_t* data_in, size_t size);
@@ -76,9 +72,12 @@ void uhf_tag_set_user(UHFTag* uhf_tag, const uint8_t* data_in, size_t size);
 void uhf_tag_set_user_size(UHFTag* uhf_tag, size_t size);
 
 const UHFEpc* uhf_tag_get_epc_id(UHFTag* uhf_tag);
-uint8_t* uhf_tag_get_kill_pwd(UHFTag* uhf_tag);
-uint8_t* uhf_tag_get_access_pwd(UHFTag* uhf_tag);
-bool uhf_tag_is_reserved_valid(UHFTag* uhf_tag);
+uint8_t* uhf_tag_get_rfu(UHFTag* uhf_tag);
+size_t uhf_tag_get_rfu_size(UHFTag* uhf_tag);
+/** Kill password from the RFU bank, or NULL if the bank wasn't read that far. */
+const uint8_t* uhf_tag_get_kill_pwd(UHFTag* uhf_tag);
+/** Access password from the RFU bank, or NULL if the bank wasn't read that far. */
+const uint8_t* uhf_tag_get_access_pwd(UHFTag* uhf_tag);
 uint8_t* uhf_tag_get_epc(UHFTag* uhf_tag);
 uint16_t uhf_tag_get_epc_pc(UHFTag* uhf_tag);
 uint16_t uhf_tag_get_epc_crc(UHFTag* uhf_tag);

@@ -35,7 +35,7 @@ typedef enum {
     WRITE_EPC = 1 << 0,
     WRITE_TID = 1 << 1,
     WRITE_USER = 1 << 2,
-    WRITE_RESERVED = 1 << 3, // kill + access passwords
+    WRITE_RFU = 1 << 3, // bank 00: kill + access passwords
 } WriteMask;
 
 typedef struct {
@@ -84,13 +84,18 @@ M100ResponseType m100_read_label_data_storage(
     uint32_t access_pwd,
     uint16_t word_count);
 
+/**
+ * Write a bank of saved_tag onto the selected tag.
+ * word_limit caps how many words of the RFU bank are written (0 = all of it).
+ */
 M100ResponseType m100_write_label_data_storage(
     M100Module* module,
     UHFTag* saved_tag,
     UHFTag* selected_tag,
     BankType bank,
     uint16_t source_address,
-    uint32_t access_pwd);
+    uint32_t access_pwd,
+    uint16_t word_limit);
 
 // multi-read (inventory)
 /** Start continuous polling; tags then arrive via m100_multi_poll_next. */

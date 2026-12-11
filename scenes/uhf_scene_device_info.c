@@ -6,20 +6,23 @@
  *  PC 3000  CRC 1A2B       ▲
  *  E280 1160 6000 0209     █  (Up/Down scrolls)
  *  1234 5678               ▼
- *  ◀ Pwds              TID ▶   (Left/Right switches bank)
+ *  ◀ RFU               TID ▶   (Left/Right switches bank)
+ *
+ *  The RFU page decodes the kill and access passwords (TDS 9.2), then shows
+ *  any chip-specific words after them as hex.
  */
 
 typedef enum {
     UHFTagInfoEPC,
     UHFTagInfoTID,
     UHFTagInfoUser,
-    UHFTagInfoReserved,
+    UHFTagInfoRFU,
     UHFTagInfoCount,
 } UHFTagInfo;
 
 static const char* const uhf_tag_info_titles[UHFTagInfoCount] =
-    {"EPC Bank", "TID Bank", "User Bank", "Passwords"};
-static const char* const uhf_tag_info_names[UHFTagInfoCount] = {"EPC", "TID", "User", "Pwds"};
+    {"EPC Bank", "TID Bank", "User Bank", "RFU Bank"};
+static const char* const uhf_tag_info_names[UHFTagInfoCount] = {"EPC", "TID", "User", "RFU"};
 
 void uhf_scene_device_info_widget_callback(GuiButtonType result, InputType type, void* context) {
     UHFApp* uhf_app = context;
@@ -45,9 +48,9 @@ static void uhf_scene_device_info_render(UHFApp* uhf_app) {
         data = uhf_tag_get_user(uhf_tag);
         size = uhf_tag_get_user_size(uhf_tag);
         break;
-    case UHFTagInfoReserved:
-        data = NULL;
-        size = uhf_tag_is_reserved_valid(uhf_tag) ? 2 * UHF_PASSWORD_BYTES : 0;
+    case UHFTagInfoRFU:
+        data = uhf_tag_get_rfu(uhf_tag);
+        size = uhf_tag_get_rfu_size(uhf_tag);
         break;
     default:
         data = uhf_tag_get_epc(uhf_tag);
@@ -82,22 +85,28 @@ static void uhf_scene_device_info_render(UHFApp* uhf_app) {
         }
         furi_string_cat_printf(temp_str, "\e*MDID %03X  TMN %03X\n", chip.mdid, chip.tmn);
     }
-    if(bank == UHFTagInfoReserved) {
-        if(size) {
-            const uint8_t* kill = uhf_tag_get_kill_pwd(uhf_tag);
-            const uint8_t* access = uhf_tag_get_access_pwd(uhf_tag);
-            furi_string_printf(
+    if(bank == UHFTagInfoRFU) {
+        const uint8_t* kill = uhf_tag_get_kill_pwd(uhf_tag);
+        const uint8_t* access = uhf_tag_get_access_pwd(uhf_tag);
+        const char* const labels[] = {"Kill  ", "Access"};
+        const uint8_t* const passwords[] = {kill, access};
+        for(size_t i = 0; i < COUNT_OF(passwords); i++) {
+            if(!passwords[i]) continue;
+            furi_string_cat_printf(
                 temp_str,
-                "\e*Kill   %02X%02X %02X%02X\n\e*Access %02X%02X %02X%02X",
-                kill[0],
-                kill[1],
-                kill[2],
-                kill[3],
-                access[0],
-                access[1],
-                access[2],
-                access[3]);
-        } else {
+                "\e*%s %02X%02X %02X%02X\n",
+                labels[i],
+                passwords[i][0],
+                passwords[i][1],
+                passwords[i][2],
+                passwords[i][3]);
+        }
+        // whatever the decoded passwords didn't cover: chip-specific words, or a
+        // partial password if the bank couldn't be read that far
+        size_t shown = access ? 2 * UHF_PASSWORD_BYTES : (kill ? UHF_PASSWORD_BYTES : 0);
+        if(size > shown) {
+            uhf_format_hex_words(temp_str, data + shown, size - shown);
+        } else if(!size) {
             furi_string_cat_str(temp_str, "\ecLocked or not read");
         }
     } else if(size) {

@@ -82,16 +82,13 @@ static bool uhf_device_save_file(
                uhf_tag_get_user(uhf_tag),
                uhf_tag_get_user_size(uhf_tag)))
             break;
-        // write reserved bank, only when it was readable
-        if(uhf_tag_is_reserved_valid(uhf_tag)) {
+        // write rfu, only when it was readable (older app versions can't load it
+        // otherwise, and an empty bank carries no information)
+        if(uhf_tag_get_rfu_size(uhf_tag)) {
+            temp_arr[0] = uhf_tag_get_rfu_size(uhf_tag);
+            if(!flipper_format_write_uint32(file, UHF_RFU_BANK_LENGTH_LABEL, temp_arr, 1)) break;
             if(!flipper_format_write_hex(
-                   file, UHF_KILL_PWD_LABEL, uhf_tag_get_kill_pwd(uhf_tag), UHF_PASSWORD_BYTES))
-                break;
-            if(!flipper_format_write_hex(
-                   file,
-                   UHF_ACCESS_PWD_LABEL,
-                   uhf_tag_get_access_pwd(uhf_tag),
-                   UHF_PASSWORD_BYTES))
+                   file, UHF_RFU_BANK_LABEL, uhf_tag_get_rfu(uhf_tag), uhf_tag_get_rfu_size(uhf_tag)))
                 break;
         }
         saved = true;
@@ -108,6 +105,27 @@ static bool uhf_device_save_file(
 bool uhf_device_save(UHFDevice* dev, const char* dev_name) {
     return uhf_device_save_file(
         dev, dev_name, STORAGE_APP_DATA_PATH_PREFIX, UHF_APP_EXTENSION, true);
+}
+
+// Load the RFU bank if the file has one. Returns false only for a malformed bank.
+static bool uhf_device_load_rfu(FlipperFormat* file, UHFTag* uhf_tag) {
+    uint32_t length;
+    if(flipper_format_read_uint32(file, UHF_RFU_BANK_LENGTH_LABEL, &length, 1)) {
+        if(length > UHF_BANK_MAX_BYTES) return false;
+        uhf_tag_set_rfu_size(uhf_tag, length);
+        return flipper_format_read_hex(
+            file, UHF_RFU_BANK_LABEL, uhf_tag_get_rfu(uhf_tag), uhf_tag_get_rfu_size(uhf_tag));
+    }
+    // Earlier dev builds stored just the two passwords. The failed lookup above
+    // searched to the end of the file, so start over.
+    uint8_t passwords[2 * UHF_PASSWORD_BYTES];
+    if(flipper_format_rewind(file) &&
+       flipper_format_read_hex(file, UHF_LEGACY_KILL_PWD_LABEL, passwords, UHF_PASSWORD_BYTES) &&
+       flipper_format_read_hex(
+           file, UHF_LEGACY_ACCESS_PWD_LABEL, passwords + UHF_PASSWORD_BYTES, UHF_PASSWORD_BYTES)) {
+        uhf_tag_set_rfu(uhf_tag, passwords, sizeof(passwords));
+    }
+    return true;
 }
 
 static bool uhf_device_load_data(UHFDevice* dev, FuriString* path, bool show_dialog) {
@@ -165,15 +183,8 @@ static bool uhf_device_load_data(UHFDevice* dev, FuriString* path, bool show_dia
                uhf_tag_get_user(uhf_tag),
                uhf_tag_get_user_size(uhf_tag)))
             break;
-        // read reserved bank (optional, older files don't have it)
-        uint8_t pwd[UHF_PASSWORD_BYTES];
-        if(flipper_format_read_hex(file, UHF_KILL_PWD_LABEL, pwd, UHF_PASSWORD_BYTES)) {
-            uhf_tag_set_kill_pwd(uhf_tag, pwd);
-            if(flipper_format_read_hex(file, UHF_ACCESS_PWD_LABEL, pwd, UHF_PASSWORD_BYTES)) {
-                uhf_tag_set_access_pwd(uhf_tag, pwd);
-                uhf_tag_set_reserved_valid(uhf_tag, true);
-            }
-        }
+        // read rfu (optional: older files don't have it)
+        if(!uhf_device_load_rfu(file, uhf_tag)) break;
 
         parsed = true;
     } while(false);

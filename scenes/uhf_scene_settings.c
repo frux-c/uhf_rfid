@@ -23,7 +23,7 @@ static const UHFSettingsWriteItem uhf_settings_write_items[] = {
     {"Write EPC", WRITE_EPC},
     {"Write TID", WRITE_TID},
     {"Write User", WRITE_USER},
-    {"Write Pwds", WRITE_RESERVED},
+    {"Write RFU", WRITE_RFU},
 };
 
 static uint8_t uhf_settings_get_module_baudrate_index(M100Module* module) {

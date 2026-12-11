@@ -47,16 +47,14 @@ void uhf_tag_set_epc_id(UHFTag* uhf_tag, const UHFEpc* epc) {
     uhf_tag->epc.size = UHF_MIN(epc->size, UHF_EPC_MAX_BYTES);
 }
 
-void uhf_tag_set_kill_pwd(UHFTag* uhf_tag, const uint8_t* data_in) {
-    memcpy(uhf_tag->reserved.kill_password, data_in, UHF_PASSWORD_BYTES);
+void uhf_tag_set_rfu(UHFTag* uhf_tag, const uint8_t* data_in, size_t size) {
+    size = UHF_MIN(size, UHF_BANK_MAX_BYTES);
+    memcpy(uhf_tag->rfu.data, data_in, size);
+    uhf_tag->rfu.size = size;
 }
 
-void uhf_tag_set_access_pwd(UHFTag* uhf_tag, const uint8_t* data_in) {
-    memcpy(uhf_tag->reserved.access_password, data_in, UHF_PASSWORD_BYTES);
-}
-
-void uhf_tag_set_reserved_valid(UHFTag* uhf_tag, bool valid) {
-    uhf_tag->reserved.valid = valid;
+void uhf_tag_set_rfu_size(UHFTag* uhf_tag, size_t size) {
+    uhf_tag->rfu.size = UHF_MIN(size, UHF_BANK_MAX_BYTES);
 }
 
 void uhf_tag_set_epc_pc(UHFTag* uhf_tag, uint16_t pc) {
@@ -103,16 +101,22 @@ const UHFEpc* uhf_tag_get_epc_id(UHFTag* uhf_tag) {
     return &uhf_tag->epc;
 }
 
-uint8_t* uhf_tag_get_kill_pwd(UHFTag* uhf_tag) {
-    return uhf_tag->reserved.kill_password;
+uint8_t* uhf_tag_get_rfu(UHFTag* uhf_tag) {
+    return uhf_tag->rfu.data;
 }
 
-uint8_t* uhf_tag_get_access_pwd(UHFTag* uhf_tag) {
-    return uhf_tag->reserved.access_password;
+size_t uhf_tag_get_rfu_size(UHFTag* uhf_tag) {
+    return uhf_tag->rfu.size;
 }
 
-bool uhf_tag_is_reserved_valid(UHFTag* uhf_tag) {
-    return uhf_tag->reserved.valid;
+const uint8_t* uhf_tag_get_kill_pwd(UHFTag* uhf_tag) {
+    if(uhf_tag->rfu.size < UHF_RFU_KILL_OFFSET + UHF_PASSWORD_BYTES) return NULL;
+    return uhf_tag->rfu.data + UHF_RFU_KILL_OFFSET;
+}
+
+const uint8_t* uhf_tag_get_access_pwd(UHFTag* uhf_tag) {
+    if(uhf_tag->rfu.size < UHF_RFU_ACCESS_OFFSET + UHF_PASSWORD_BYTES) return NULL;
+    return uhf_tag->rfu.data + UHF_RFU_ACCESS_OFFSET;
 }
 
 uint8_t* uhf_tag_get_epc(UHFTag* uhf_tag) {

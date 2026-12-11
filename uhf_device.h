@@ -12,8 +12,11 @@
 #define UHF_USER_BANK_LENGTH_LABEL "USER_LENGTH"
 #define UHF_EPC_PC_LABEL           "PC"
 #define UHF_EPC_CRC_LABEL          "CRC"
-#define UHF_KILL_PWD_LABEL         "Kill Password"
-#define UHF_ACCESS_PWD_LABEL       "Access Password"
+#define UHF_RFU_BANK_LENGTH_LABEL  "RFU_LENGTH"
+#define UHF_RFU_BANK_LABEL         "RFU"
+// Password fields written by earlier dev builds; still accepted when loading
+#define UHF_LEGACY_KILL_PWD_LABEL   "Kill Password"
+#define UHF_LEGACY_ACCESS_PWD_LABEL "Access Password"
 #define UHF_EPC_BANK_LABEL         "EPC"
 #define UHF_TID_BANK_LABEL         "TID"
 #define UHF_USER_BANK_LABEL        "USER"

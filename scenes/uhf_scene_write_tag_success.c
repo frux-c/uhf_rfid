@@ -26,13 +26,14 @@ static void uhf_scene_write_tag_success_format_banks(
         WriteMask mask;
         const char* name;
     } banks[] = {
-        {WRITE_EPC, "EPC"}, {WRITE_TID, "TID"}, {WRITE_USER, "User"}, {WRITE_RESERVED, "Pwds"}};
+        {WRITE_EPC, "EPC"}, {WRITE_TID, "TID"}, {WRITE_USER, "User"}, {WRITE_RFU, "RFU"}};
     furi_string_set(out, "Wrote:");
     bool first = true;
     for(size_t i = 0; i < COUNT_OF(banks); i++) {
         if(!m100_is_write_mask_enabled(module, banks[i].mask)) continue;
-        // passwords are only written when the source tag had them
-        if(banks[i].mask == WRITE_RESERVED && !uhf_tag_is_reserved_valid(uhf_tag)) continue;
+        // RFU is only written when the source tag's passwords were read
+        if(banks[i].mask == WRITE_RFU && uhf_tag_get_rfu_size(uhf_tag) < 2 * UHF_PASSWORD_BYTES)
+            continue;
         furi_string_cat_printf(out, first ? " %s" : " + %s", banks[i].name);
         first = false;
     }

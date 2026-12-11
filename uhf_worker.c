@@ -3,8 +3,8 @@
 
 #define UHF_WORKER_MAX_BANK_WORDS   64
 #define UHF_WORKER_READ_MAX_RETRIES 3
-// Reserved bank: kill + access password, 2 words each
-#define UHF_WORKER_RESERVED_WORDS (2 * UHF_PASSWORD_BYTES / 2)
+// RFU bank words holding the kill and access passwords
+#define UHF_WORKER_RFU_PASSWORD_WORDS (2 * UHF_PASSWORD_BYTES / 2)
 // Inventory: rounds per multi-poll command, and how long the module may stay
 // silent before the command is sent again (it stops after its rounds run out).
 #define UHF_WORKER_INVENTORY_ROUNDS     10000
@@ -67,20 +67,6 @@ UHFWorkerEvent read_bank_till_max_length(UHFWorker* uhf_worker, UHFTag* uhf_tag,
     return UHFWorkerEventSuccess;
 }
 
-// Read the passwords with the default (zero) access password; locked tags refuse.
-static UHFWorkerEvent read_reserved_bank(UHFWorker* uhf_worker, UHFTag* uhf_tag) {
-    for(int attempt = 0; attempt <= UHF_WORKER_READ_MAX_RETRIES; attempt++) {
-        if(uhf_worker_stopping(uhf_worker)) return UHFWorkerEventAborted;
-        M100ResponseType status = m100_read_label_data_storage(
-            uhf_worker->module, uhf_tag, ReservedBank, 0, UHF_WORKER_RESERVED_WORDS);
-        if(status == M100SuccessResponse || status == M100MemoryLocked ||
-           status == M100AccessDenied) {
-            break;
-        }
-    }
-    return UHFWorkerEventSuccess;
-}
-
 // Select the tag already identified in uhf_tag, then read its other banks.
 static UHFWorkerEvent read_selected_banks(UHFWorker* uhf_worker, UHFTag* uhf_tag) {
     while(m100_set_select(uhf_worker->module, uhf_tag) != M100SuccessResponse) {
@@ -90,7 +76,8 @@ static UHFWorkerEvent read_selected_banks(UHFWorker* uhf_worker, UHFTag* uhf_tag
     if(event != UHFWorkerEventSuccess) return event;
     event = read_bank_till_max_length(uhf_worker, uhf_tag, UserBank);
     if(event != UHFWorkerEventSuccess) return event;
-    return read_reserved_bank(uhf_worker, uhf_tag);
+    // RFU is read with the default (zero) access password; a locked bank stays empty
+    return read_bank_till_max_length(uhf_worker, uhf_tag, RFUBank);
 }
 
 UHFWorkerEvent read_single_card(UHFWorker* uhf_worker) {
@@ -142,11 +129,16 @@ static bool write_bank(
     BankType bank,
     UHFTag* uhf_tag_from,
     UHFTag* uhf_tag_des) {
+    uint16_t word_limit = 0;
     while(m100_is_write_mask_enabled(uhf_worker->module, mask)) {
         M100ResponseType rp_type = m100_write_label_data_storage(
-            uhf_worker->module, uhf_tag_from, uhf_tag_des, bank, 0, 0);
+            uhf_worker->module, uhf_tag_from, uhf_tag_des, bank, 0, 0, word_limit);
         if(uhf_worker_stopping(uhf_worker)) return false;
         if(rp_type == M100SuccessResponse) break;
+        // The target's RFU bank is shorter than the source's: keep just the passwords
+        if(bank == RFUBank && rp_type == M100MemoryOverrun && !word_limit) {
+            word_limit = UHF_WORKER_RFU_PASSWORD_WORDS;
+        }
     }
     return true;
 }
@@ -169,10 +161,10 @@ UHFWorkerEvent write_single_card(UHFWorker* uhf_worker) {
         if(!write_bank(uhf_worker, WRITE_USER, UserBank, uhf_tag_from, uhf_tag_des)) break;
         if(!write_bank(uhf_worker, WRITE_TID, TIDBank, uhf_tag_from, uhf_tag_des)) break;
         if(!write_bank(uhf_worker, WRITE_EPC, EPCBank, uhf_tag_from, uhf_tag_des)) break;
-        // Passwords go last, and only when they were actually read from the source
-        // tag: writing zeros over a real password would be wrong.
-        if(uhf_tag_is_reserved_valid(uhf_tag_from) &&
-           !write_bank(uhf_worker, WRITE_RESERVED, ReservedBank, uhf_tag_from, uhf_tag_des))
+        // RFU goes last, and only when it was actually read from the source tag:
+        // writing zeros over a real password would be wrong.
+        if(uhf_tag_get_rfu_size(uhf_tag_from) >= 2 * UHF_PASSWORD_BYTES &&
+           !write_bank(uhf_worker, WRITE_RFU, RFUBank, uhf_tag_from, uhf_tag_des))
             break;
         event = UHFWorkerEventSuccess;
     } while(false);

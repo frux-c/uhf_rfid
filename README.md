@@ -37,13 +37,13 @@ Adding options like settings the access password, baud rate, rf power, channel, 
   - [x] EPC Bank
   - [x] TID Bank
   - [x] USER Bank
-  - [x] Reserved Bank (kill/access passwords, when not locked)
+  - [x] RFU Bank (bank 00: kill/access passwords and any chip-specific words, when not locked)
 - [x] View saved UHF RFID tags
 - [x] Write Single UHF RFID tag
   - [x] EPC Bank
   - [ ] TID Bank (Not Supported if locked)
   - [x] USER Bank
-  - [x] Passwords (copied from the saved tag, off by default)
+  - [x] RFU Bank (optional, off by default; only when it was read from the source tag)
 - [ ] Change Module setting parameters **(In Progress)**
   - [x] Set Baudrates
   - [x] Set RF Power
@@ -95,7 +95,7 @@ With a full firmware checkout, you can instead clone this repository into its `a
 ## Usage
 
 1. Connect the UHF module to the Flipper's GPIO (5V, GND, TX, RX) and open **Apps → GPIO → [YRM100] UHF RFID**. The app turns on the 5V pin and shows the module info.
-2. **Read Tag** reads one tag: EPC, TID, User and (if not locked) the reserved bank's passwords. The result screen shows the chip type when it can be identified from the TID. **Save** stores it; **More → Info** shows every bank.
+2. **Read Tag** reads one tag: EPC, TID, User and, if not locked, the RFU bank (kill and access passwords). The result screen shows the chip type when it can be identified from the TID. **Save** stores it; **More → Info** shows every bank.
 3. **Read Multiple** lists every tag in range with how often each was seen; pick one to read it in full.
 4. **Saved** opens a stored tag to view, write onto another tag, or delete.
 5. **Settings** sets baud rate, RF power, region, frequency hopping, and which banks a write copies (EPC by default).

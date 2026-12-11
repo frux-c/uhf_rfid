@@ -339,11 +339,8 @@ M100ResponseType m100_read_label_data_storage(
         uhf_tag_set_tid(uhf_tag, data + ptr_offset, bank_data_length);
     } else if(bank == UserBank) {
         uhf_tag_set_user(uhf_tag, data + ptr_offset, bank_data_length);
-    } else if(bank == ReservedBank) {
-        if(bank_data_length < 2U * UHF_PASSWORD_BYTES) return M100ValidationFail;
-        uhf_tag_set_kill_pwd(uhf_tag, data + ptr_offset);
-        uhf_tag_set_access_pwd(uhf_tag, data + ptr_offset + UHF_PASSWORD_BYTES);
-        uhf_tag_set_reserved_valid(uhf_tag, true);
+    } else if(bank == RFUBank) {
+        uhf_tag_set_rfu(uhf_tag, data + ptr_offset, bank_data_length);
     }
 
     return M100SuccessResponse;
@@ -355,17 +352,18 @@ M100ResponseType m100_write_label_data_storage(
     UHFTag* selected_tag,
     BankType bank,
     uint16_t source_address,
-    uint32_t access_pwd) {
+    uint32_t access_pwd,
+    uint16_t word_limit) {
     uint8_t cmd[M100_WRITE_CMD_MAX];
     size_t cmd_length = CMD_WRITE_LABEL_DATA_STORE.length;
     memcpy(cmd, CMD_WRITE_LABEL_DATA_STORE.cmd, cmd_length);
     uint16_t payload_len = 9;
     uint16_t data_length = 0;
-    if(bank == ReservedBank) {
-        // kill password then access password
-        data_length = 2 * UHF_PASSWORD_BYTES;
-        memcpy(cmd + 14, uhf_tag_get_kill_pwd(saved_tag), UHF_PASSWORD_BYTES);
-        memcpy(cmd + 14 + UHF_PASSWORD_BYTES, uhf_tag_get_access_pwd(saved_tag), UHF_PASSWORD_BYTES);
+    if(bank == RFUBank) {
+        // kill password, access password, then any chip-specific words
+        data_length = uhf_tag_get_rfu_size(saved_tag);
+        if(word_limit && data_length > word_limit * 2U) data_length = word_limit * 2U;
+        memcpy(cmd + 14, uhf_tag_get_rfu(saved_tag), data_length);
     } else if(bank == EPCBank) {
         // CRC word, PC word, then EPC
         data_length = 4 + uhf_tag_get_epc_size(saved_tag);
@@ -410,10 +408,7 @@ M100ResponseType m100_write_label_data_storage(
     M100ResponseType rp_type = setup_and_send_rx(module, cmd, cmd_length);
     if(rp_type != M100SuccessResponse) return rp_type;
     Buffer* buffer = module->uart->buffer;
-    if(buffer->data[2] == M100_CMD_ERROR) {
-        M100ResponseType error = m100_error_response(buffer);
-        return error == M100MemoryOverrun ? M100ValidationFail : error;
-    }
+    if(buffer->data[2] == M100_CMD_ERROR) return m100_error_response(buffer);
     return M100SuccessResponse;
 }
 
