@@ -48,6 +48,7 @@ enum UHFCustomEvent {
     UHFCustomEventWorkerExit,
     UHFCustomEventWorkerFail,
     UHFCustomEventWorkerManyTags,
+    UHFCustomEventWorkerLocked,
     UHFCustomEventTextInputDone,
     UHFCustomEventTagListChanged,
     UHFCustomEventTagListSave,
@@ -60,6 +61,7 @@ enum UHFCustomEvent {
 typedef enum {
     UHFReadModeSingle, // poll for any tag
     UHFReadModeSelected, // the tag picked from a multi-read (worker target)
+    UHFReadModeUnlock, // the worker target once more, with the password just entered
 } UHFReadMode;
 
 // Scene state of UHFSceneReadMultiple: whether entering starts a new list
@@ -79,6 +81,12 @@ typedef enum {
     UHFChipListVendors,
     UHFChipListModels,
 } UHFChipList;
+
+// Scene state of UHFSceneWriteTag
+typedef enum {
+    UHFWriteStepWrite,
+    UHFWriteStepPasswordAsked, // and left without entering one, if it stays at this
+} UHFWriteStep;
 
 typedef enum {
     EventTypeTick,

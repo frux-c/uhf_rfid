@@ -68,6 +68,9 @@ static const uint8_t uhf_worker_power_steps[] = {0, 2, 8, 4};
 // Tries to read back what was written
 #define UHF_WORKER_CHECK_TRIES        12
 
+// Stop using the access password on a tag that denied it this often
+#define UHF_WORKER_MAX_DENIALS 4
+
 // TID first: it identifies the chip and is usually unique
 static const BankType uhf_worker_banks[UHF_TAG_LIST_BANKS] = {TIDBank, UserBank, RFUBank};
 
@@ -261,6 +264,9 @@ static bool query_selected(UHFWorker* uhf_worker) {
 
 // Get ready for talking to one selected tag. Undone by end_access.
 static bool begin_access(UHFWorker* uhf_worker) {
+    uhf_worker->module->access_pwd = uhf_worker->access_pwd;
+    uhf_worker->denials = 0;
+    uhf_worker->tried_new_pwd = false;
     return query_selected(uhf_worker);
 }
 
@@ -280,6 +286,16 @@ static void end_access(UHFWorker* uhf_worker) {
 // The tag got the command and said no, as opposed to not getting through to it.
 static bool tag_refused(M100ResponseType status) {
     return status == M100MemoryOverrun || status == M100MemoryLocked;
+}
+
+// Whether the tag denied the password. A wrong one closes even the banks that are open to
+// everyone, so go on without it. A weak signal can look the same, hence the count.
+static bool password_denied(UHFWorker* uhf_worker, M100ResponseType status, uint8_t* denials) {
+    uint32_t* access_pwd = &uhf_worker->module->access_pwd;
+    if(status == M100SuccessResponse && *access_pwd) *denials = 0;
+    if(status != M100AccessDenied) return false;
+    if(++*denials >= UHF_WORKER_MAX_DENIALS) *access_pwd = 0;
+    return true;
 }
 
 // Get ready to read the tag's next bank, from where an earlier try left off.
@@ -309,8 +325,12 @@ static bool read_bank_step(UHFWorker* uhf_worker, UHFTag* uhf_tag, UHFTagListRea
     uhf_worker->link = read->link;
     set_link(uhf_worker);
     M100Module* module = uhf_worker->module;
+    module->access_pwd = read->denials < UHF_WORKER_MAX_DENIALS ? uhf_worker->access_pwd : 0;
     M100ResponseType status =
         m100_read_label_data_storage(module, uhf_tag, uhf_worker_banks[read->banks_done], length);
+    if(password_denied(uhf_worker, status, &read->denials)) return true;
+    // some chips also say locked where the bank just ends, so only if nothing can be read
+    if(status == M100MemoryLocked && length == 1 && !module->access_pwd) read->locked = true;
     bool answered = status == M100SuccessResponse || tag_refused(status);
     if(answered) {
         read->fails = 0;
@@ -365,8 +385,8 @@ static bool select_tag(UHFWorker* uhf_worker, UHFTag* uhf_tag) {
 }
 
 // Select the tag already identified in uhf_tag, then read its other banks. A locked bank
-// stays empty. all_read tells whether that was everything, as opposed to what got through
-// on a weak signal.
+// stays empty unless the access password opens it. all_read tells
+// whether that was everything, as opposed to what got through on a weak signal.
 static UHFWorkerEvent read_selected_banks(UHFWorker* uhf_worker, UHFTag* uhf_tag, bool* all_read) {
     if(!begin_access(uhf_worker) || !select_tag(uhf_worker, uhf_tag)) {
         return UHFWorkerEventAborted;
@@ -377,6 +397,7 @@ static UHFWorkerEvent read_selected_banks(UHFWorker* uhf_worker, UHFTag* uhf_tag
     }
     *all_read = !read.incomplete;
     uhf_tag->user_unread = read.incomplete;
+    uhf_worker->tag_locked = read.locked;
     return read.banks_done < UHF_TAG_LIST_BANKS ? UHFWorkerEventAborted : UHFWorkerEventSuccess;
 }
 
@@ -387,15 +408,17 @@ static UHFWorkerEvent read_target_card(UHFWorker* uhf_worker) {
     // only once, so that Retry really reads the tag again
     bool from_list = uhf_worker->target_from_list;
     uhf_worker->target_from_list = false;
-    if(from_list &&
+    UHFTagListEntry entry;
+    if(from_list && uhf_tag_list_find(uhf_worker->tag_list, &uhf_worker->target, &entry) &&
        uhf_tag_list_find_read_tag(uhf_worker->tag_list, &uhf_worker->target, uhf_tag)) {
+        uhf_worker->tag_locked = entry.read.locked;
         return UHFWorkerEventSuccess;
     }
     bool all_read;
     UHFWorkerEvent event = read_selected_banks(uhf_worker, uhf_tag, &all_read);
     // no need for the multi-read to do it all over
     if(event == UHFWorkerEventSuccess && all_read) {
-        uhf_tag_list_set_read_tag(uhf_worker->tag_list, uhf_tag);
+        uhf_tag_list_set_read_tag(uhf_worker->tag_list, uhf_tag, uhf_worker->tag_locked);
     }
     return event;
 }
@@ -630,6 +653,8 @@ static bool writes_bank(UHFWorker* uhf_worker, const UHFTag* uhf_tag, WriteMask 
 
 // Read what a bank of the tag holds now. Returns whether that was all of it.
 static bool read_old_bank(UHFWorker* uhf_worker, UHFTag* uhf_tag, BankType bank) {
+    uint32_t* access_pwd = &uhf_worker->module->access_pwd;
+    const uint32_t used_pwd = *access_pwd;
     size_t index = 0;
     while(uhf_worker_banks[index] != bank)
         index++;
@@ -642,6 +667,7 @@ static bool read_old_bank(UHFWorker* uhf_worker, UHFTag* uhf_tag, BankType bank)
         // what stays in the User bank must be known, but reading protected passwords
         // doesn't have to work
     } while(bank == UserBank && read.incomplete && !uhf_worker_stopping(uhf_worker));
+    *access_pwd = used_pwd;
     return !read.incomplete;
 }
 
@@ -668,10 +694,12 @@ static void write_bank(
     UHFTag* uhf_tag_from,
     UHFTag* uhf_tag_des) {
     const UHFBank* data = uhf_tag_get_bank(uhf_tag_from, bank);
+    const uint8_t* new_pwd = uhf_tag_get_access_pwd(uhf_tag_from);
     size_t size = bank == EPCBank ? 2 : data->size; // the EPC goes in one piece
     uint16_t word_limit = 0;
     size_t refusals = 0;
-    size_t silent = 0; // tries in a row without a word from the tag
+    size_t misses = 0;
+    size_t silent = 0; // misses in a row without a word from the tag
     bool said_locked = false; // at low power it may give another reason
     if(bank == RFUBank && size < 2 * UHF_PASSWORD_BYTES) {
         // cut off by a weak signal: half a password is worse than none
@@ -684,13 +712,28 @@ static void write_bank(
         set_write_link(uhf_worker);
         M100ResponseType status = m100_write_label_data_storage(
             uhf_worker->module, uhf_tag_from, uhf_tag_des, bank, start / 2, word_limit);
+        // Our password is suddenly wrong: a try before may have changed it
+        bool pwd_changed = bank == RFUBank && status == M100AccessDenied && misses;
+        if(!pwd_changed && password_denied(uhf_worker, status, &uhf_worker->denials)) {
+            uint32_t* access_pwd = &uhf_worker->module->access_pwd;
+            if(!*access_pwd && new_pwd && !uhf_worker->tried_new_pwd) {
+                // an earlier write may have got as far as changing the password
+                *access_pwd = uhf_pwd_to_number(new_pwd);
+                uhf_worker->tried_new_pwd = true;
+                uhf_worker->denials = 0;
+            }
+            change_write_link(uhf_worker);
+            continue;
+        }
+        said_locked |= status == M100MemoryLocked;
         bool said_no = tag_refused(status);
         bool said_yes = status == M100SuccessResponse;
-        if(!said_no && !said_yes) {
+        if(!said_no && !said_yes && !pwd_changed) {
             next_write_link(uhf_worker);
             // The write may have worked and just the answer got lost. Not if the tag still
             // answers, and says that it needs more power.
             silent = status == M100LowPower ? 0 : silent + 1;
+            misses++;
             if(silent < UHF_WORKER_WRITE_CHECK_MISSES) continue;
             silent = 0;
             uhf_worker->link = read_link;
@@ -701,6 +744,10 @@ static void write_bank(
         }
         if(!said_no) {
             size_t part = MIN(size - start, (size_t)M100_WRITE_MAX_WORDS * 2);
+            // a tag that is locked with a password now only listens to the new one
+            uint32_t* access_pwd = &uhf_worker->module->access_pwd;
+            const uint32_t old_pwd = *access_pwd;
+            if(bank == RFUBank && old_pwd && new_pwd) *access_pwd = uhf_pwd_to_number(new_pwd);
             WriteCheck check =
                 bank == EPCBank ?
                     check_epc(uhf_worker, uhf_tag_from, uhf_tag_des, said_yes) :
@@ -710,7 +757,9 @@ static void write_bank(
                 start += part;
                 continue;
             }
+            *access_pwd = old_pwd;
             if(check == WriteCheckNoAnswer) {
+                misses += said_yes; // it may have been written, too
                 if(bank == EPCBank && !uhf_worker_stopping(uhf_worker) &&
                    find_half_written(uhf_worker, uhf_tag_from, uhf_tag_des) &&
                    has_new_epc(&uhf_tag_des->epc, &uhf_tag_from->epc)) {
@@ -719,6 +768,7 @@ static void write_bank(
                     continue;
                 }
             }
+            if(password_denied(uhf_worker, status, &uhf_worker->denials)) continue;
             // some tags claim success for a locked bank, and change nothing
             said_no = said_no || (check == WriteCheckDifferent && said_yes);
         }
@@ -736,6 +786,10 @@ static void write_bank(
         }
         uhf_worker->refused |= mask;
         if(!said_locked && status == M100MemoryOverrun) uhf_worker->too_big |= mask;
+        // makers lock the TID for good, so there is no point in asking for a password
+        if(said_locked && bank != TIDBank && !uhf_worker->module->access_pwd) {
+            uhf_worker->needs_pwd = true;
+        }
         return;
     }
     if(size) uhf_worker->written |= mask;
@@ -903,6 +957,7 @@ UHFWorkerEvent write_single_card(UHFWorker* uhf_worker) {
     UHFTag* des;
     if(from == NULL) return UHFWorkerEventFail;
     uhf_worker->written = uhf_worker->refused = uhf_worker->too_big = 0;
+    uhf_worker->needs_pwd = false;
     UHFWorkerEvent event = find_near_tag(uhf_worker, &des);
     if(event == UHFWorkerEventSuccess) {
         UHFTag* data = uhf_tag_alloc();
@@ -917,6 +972,7 @@ UHFWorkerEvent write_single_card(UHFWorker* uhf_worker) {
         }
         event = uhf_worker_stopping(uhf_worker) ? UHFWorkerEventAborted :
                 !uhf_worker->refused            ? UHFWorkerEventSuccess :
+                uhf_worker->needs_pwd           ? UHFWorkerEventLocked :
                                                   UHFWorkerEventFail;
         uhf_tag_free(data);
         // a multi-read may still have the old data

@@ -11,6 +11,7 @@ static const char* const uhf_scene_edit_bytes_headers[] = {
     [UHFEditKillPwd] = "Kill password",
     [UHFEditAccessPwd] = "Access password",
     [UHFEditTidSerial] = "Serial number",
+    [UHFEditUsedPwd] = "Access password",
 };
 
 static void uhf_scene_edit_bytes_callback(void* ctx) {
@@ -30,6 +31,19 @@ void uhf_scene_edit_bytes_on_enter(void* ctx) {
     byte_input_set_result_callback(
         uhf_app->byte_input, uhf_scene_edit_bytes_callback, NULL, uhf_app, editor->bytes, size);
     view_dispatcher_switch_to_view(uhf_app->view_dispatcher, UHFViewByteInput);
+}
+
+// Use the access password that was entered, and go on with what needed it.
+static bool uhf_scene_edit_bytes_use_password(UHFApp* uhf_app) {
+    SceneManager* scene_manager = uhf_app->scene_manager;
+    uhf_app->worker->access_pwd = uhf_pwd_to_number(uhf_app->editor.used_pwd);
+    if(scene_manager_has_previous_scene(scene_manager, UHFSceneWriteTag)) {
+        scene_manager_set_scene_state(scene_manager, UHFSceneWriteTag, UHFWriteStepWrite);
+    } else if(scene_manager_has_previous_scene(scene_manager, UHFSceneReadTagSuccess)) {
+        scene_manager_set_scene_state(scene_manager, UHFSceneReadTag, UHFReadModeUnlock);
+        return scene_manager_search_and_switch_to_previous_scene(scene_manager, UHFSceneReadTag);
+    }
+    return scene_manager_previous_scene(scene_manager);
 }
 
 // The PC holds the length of the EPC. If they differ, ask which of them to change. Returns
@@ -69,6 +83,9 @@ bool uhf_scene_edit_bytes_on_event(void* ctx, SceneManagerEvent event) {
     }
     if(!uhf_scene_edit_bytes_check_pc(uhf_app)) return true;
     if(uhf_editor_store_bytes(&uhf_app->editor)) {
+        if(uhf_app->editor.target == UHFEditUsedPwd) {
+            return uhf_scene_edit_bytes_use_password(uhf_app);
+        }
         return scene_manager_previous_scene(uhf_app->scene_manager);
     }
     notification_message(uhf_app->notifications, &sequence_error); // out of range

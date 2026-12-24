@@ -29,6 +29,8 @@ typedef struct {
     uint8_t high; //   between low - 1 and high
     uint8_t fails; // times in a row the tag didn't answer at the current length
     uint8_t rounds; // searches that ended without the tag confirming the bank's end
+    uint8_t denials; // times in a row the tag denied the access password
+    bool locked; // a bank needs a password that we don't have
     bool unsure; // high was lowered only because the tag didn't answer
     UHFLink link; // where it last answered
     uint8_t backoff; // grows while the tag doesn't answer
@@ -96,7 +98,7 @@ void uhf_tag_list_set_banks(
     bool answered);
 
 /** Mark the tag with tag's EPC as fully read, if it is listed. */
-void uhf_tag_list_set_read_tag(UHFTagList* list, const UHFTag* tag);
+void uhf_tag_list_set_read_tag(UHFTagList* list, const UHFTag* tag, bool locked);
 
 /** Forget the banks of the tag with this EPC, because they may have changed. */
 void uhf_tag_list_set_unread(UHFTagList* list, const UHFEpc* epc);

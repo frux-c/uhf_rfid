@@ -15,6 +15,8 @@ typedef enum {
     // parts of the TID being built
     UHFEditTidSerial,
     UHFEditTidNumber, // number_field
+    // access password to use for all tags
+    UHFEditUsedPwd,
 } UHFEditTarget;
 
 // Edits a copy, so that leaving without saving changes nothing
@@ -25,6 +27,7 @@ typedef struct {
     UHFEditTarget target;
     UHFTidField number_field; // field of the TID that a keyboard edits
     uint8_t bytes[UHF_BANK_MAX_BYTES]; // hex keyboard buffer
+    uint8_t used_pwd[UHF_PASSWORD_BYTES]; // kept until the app is closed
     uint8_t rows[UHFTidFieldCount + 2]; // what each row on the screen is for
     uint8_t row_count;
     bool filled; // the bank of target was empty until the keyboard was opened for it

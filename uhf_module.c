@@ -360,7 +360,7 @@ M100ResponseType m100_read_words(
     uint8_t cmd[sizeof(CMD_READ_LABEL_DATA_STORAGE_AREA_DATA)];
     size_t cmd_length = CMD_READ_LABEL_DATA_STORAGE_AREA.length;
     memcpy(cmd, CMD_READ_LABEL_DATA_STORAGE_AREA.cmd, cmd_length);
-    m100_put_address(cmd, 0, bank, address, word_count);
+    m100_put_address(cmd, module->access_pwd, bank, address, word_count);
     // calc checksum
     cmd[cmd_length - 2] = checksum(cmd + 1, cmd_length - 3);
 
@@ -430,7 +430,7 @@ static M100ResponseType m100_write_words(
     size_t cmd_length = M100_FRAME_OVERHEAD + payload_len;
     cmd[3] = payload_len >> 8;
     cmd[4] = payload_len & 0xFF;
-    m100_put_address(cmd, 0, bank, address, size / 2);
+    m100_put_address(cmd, module->access_pwd, bank, address, size / 2);
     memcpy(cmd + 14, data, size);
     cmd[cmd_length - 2] = checksum(cmd + 1, cmd_length - 3);
     cmd[cmd_length - 1] = FRAME_END;

@@ -44,7 +44,7 @@ This repository contains a UHF RFID application developed for FlipperZero, a ver
   - [x] Set RF Power
   - [x] Set Region
   - [x] Set Frequency Hopping
-  - [ ] Set the access password to use for locked tags
+  - [x] Set the access password to use for locked tags
   - [x] Set or reset a tag's access and kill passwords (in the editor, then **Write to Tag**)
   - [ ] Kill Tag
 - [x] Edit read and saved tags, and create new ones
@@ -107,7 +107,7 @@ runs the reader, writer, editor and SD card code on your computer against a simu
 4. **Saved** opens a stored tag to view, edit, write onto another tag, or delete.
 5. **Edit** (also under **More** for a tag that was just read) lists the tag's values. OK edits one, and Left and Right on the row below set its length. The CRC follows the EPC, and so do the PC's length bits. If you enter a PC for another length, the app asks whether to fix the PC or to keep it and change the EPC's length. **TID Chip** takes the TID apart into maker, model, serial number and the optional segments of GS1 TDS 2.2, with the makers and chips to pick from. **Done**, or Back and **Keep**, keeps the edits. **Write to Tag** makes the tag the same as the one shown: EPC, User and RFU are all written, and what the tag had in its User bank beyond the new data is set to zeros (up to 128 bytes, which is as far as the app reads). The TID is only written with **Settings → Write TID** on, because most chips have a factory-locked one. Passwords and User data that were never read or entered are left alone. If the tag refuses a bank, the app writes the others and tells which one it was. Every bank is read back after writing. A write goes to the closest tag: with several in range, it only starts if one clearly has a stronger signal, or answers more often, than all others.
 6. **Create New** opens the same editor with an empty tag, to save or write.
-7. **Settings** sets baud rate, RF power, region, frequency hopping, whether **Read Multiple** also reads the other banks, and which banks a write copies (all but the TID by default; edited banks other than the TID are always written). Power, region and the **Read Multiple** choice are remembered. Close to the antenna, a tag answers on some radio channels and powers and not on others, so with **Freq Hopping** on the app looks for a good one and hops from there. With it off, the channel stays and only the power changes.
+7. **Settings** sets baud rate, RF power, region, frequency hopping, whether **Read Multiple** also reads the other banks, and which banks a write copies (all but the TID by default; edited banks other than the TID are always written). Power, region and the **Read Multiple** choice are remembered. **Access Pwd** is the password used for reading and writing locked tags; it is forgotten when the app closes. The app also asks for it: with **Unlock** after reading a tag that has a locked bank, and when a locked tag refuses a write. A password that doesn't fit a tag is not used on it. Close to the antenna, a tag answers on some radio channels and powers and not on others, so with **Freq Hopping** on the app looks for a good one and hops from there. With it off, the channel stays and only the power changes.
 
 ## Contributions
 

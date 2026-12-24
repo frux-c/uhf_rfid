@@ -12,6 +12,7 @@ enum {
     UHFSettingsItemRegion,
     UHFSettingsItemHopping,
     UHFSettingsItemMultiRead,
+    UHFSettingsItemAccessPwd,
     UHFSettingsItemWriteFirst,
 };
 
@@ -137,6 +138,11 @@ static void uhf_settings_set_write_mask(VariableItem* item) {
     variable_item_set_current_value_text(item, yes_no[index]);
 }
 
+static void uhf_settings_enter_callback(void* ctx, uint32_t index) {
+    UHFApp* uhf_app = ctx;
+    view_dispatcher_send_custom_event(uhf_app->view_dispatcher, index);
+}
+
 void uhf_scene_settings_on_enter(void* ctx) {
     UHFApp* uhf_app = ctx;
     M100Module* uhf_module = uhf_app->worker->module;
@@ -173,6 +179,12 @@ void uhf_scene_settings_on_enter(void* ctx) {
     variable_item_set_current_value_index(item, multi_read_index);
     variable_item_set_current_value_text(item, multi_read_banks[multi_read_index]);
 
+    char pwd_text[9];
+    uint32_t access_pwd = uhf_app->worker->access_pwd;
+    snprintf(pwd_text, sizeof(pwd_text), "%08lX", access_pwd);
+    item = variable_item_list_add(variable_item_list, "Access Pwd", 1, NULL, uhf_app);
+    variable_item_set_current_value_text(item, access_pwd ? pwd_text : "none");
+
     for(size_t i = 0; i < COUNT_OF(uhf_settings_write_items); i++) {
         uint8_t value_index =
             m100_is_write_mask_enabled(uhf_module, uhf_settings_write_items[i].mask) ? 1 : 0;
@@ -186,13 +198,26 @@ void uhf_scene_settings_on_enter(void* ctx) {
         variable_item_set_current_value_text(item, yes_no[value_index]);
     }
 
+    variable_item_list_set_enter_callback(
+        variable_item_list, uhf_settings_enter_callback, uhf_app);
+    variable_item_list_set_selected_item(
+        variable_item_list,
+        scene_manager_get_scene_state(uhf_app->scene_manager, UHFSceneSettings));
     view_dispatcher_switch_to_view(uhf_app->view_dispatcher, UHFViewVariableItemList);
 }
 
 bool uhf_scene_settings_on_event(void* ctx, SceneManagerEvent event) {
-    UNUSED(ctx);
-    UNUSED(event);
-    return false;
+    UHFApp* uhf_app = ctx;
+    if(event.type == SceneManagerEventTypeBack) {
+        scene_manager_set_scene_state(uhf_app->scene_manager, UHFSceneSettings, 0);
+    }
+    if(event.type != SceneManagerEventTypeCustom || event.event != UHFSettingsItemAccessPwd) {
+        return false;
+    }
+    scene_manager_set_scene_state(uhf_app->scene_manager, UHFSceneSettings, event.event);
+    uhf_app->editor.target = UHFEditUsedPwd;
+    scene_manager_next_scene(uhf_app->scene_manager, UHFSceneEditBytes);
+    return true;
 }
 
 void uhf_scene_settings_on_exit(void* ctx) {

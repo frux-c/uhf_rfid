@@ -190,6 +190,7 @@ static bool uhf_scene_edit_done(UHFApp* uhf_app) {
     // stay here if the file can't be written; the error was shown already
     if(is_file && !uhf_device_update_file(uhf_app->uhf_device, tag)) return true;
 
+    uhf_app->worker->tag_locked = false; // Unlock is for the tag as it was read
     UHFTag* edited = uhf_tag_alloc();
     *edited = *tag;
     edited->edited |= changes;

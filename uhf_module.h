@@ -46,6 +46,7 @@ typedef struct {
     uint16_t transmitting_power; // dBm
     uint16_t write_mask;
     uint8_t query_q; // see m100_set_query_q
+    uint32_t access_pwd; // the one to use on the current tag, 0 for none
     bool freq_hopping; // the user's choice
     uint8_t channel; // see m100_set_channel
     UHFUart* uart;

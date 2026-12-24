@@ -53,7 +53,7 @@ static UHFTag make_tag(const char* epc, const char* tid, const char* user, const
 
 static void list_tag(UHFTagList* list, UHFTag tag) {
     uhf_tag_list_add(list, &tag.epc, -50, &(UHFLink){0});
-    uhf_tag_list_set_read_tag(list, &tag);
+    uhf_tag_list_set_read_tag(list, &tag, false);
 }
 
 static bool load(UHFDevice* device, const char* path) {

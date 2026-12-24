@@ -27,6 +27,7 @@ typedef enum {
     UHFWorkerEventAborted,
     UHFWorkerEventCardDetected, // a new tag was added to tag_list
     UHFWorkerEventManyTags, // nothing was written, because it isn't clear to which tag
+    UHFWorkerEventLocked, // the tag wants an access password, or another one
 } UHFWorkerEvent;
 
 typedef void (*UHFWorkerCallback)(UHFWorkerEvent event, void* ctx);
@@ -65,10 +66,15 @@ typedef struct UHFWorker {
     uint8_t write_tries;
     bool hop_down; // which way to go to the next channel
     uint8_t bank_hints[UHF_TAG_LIST_BANKS]; // length in words of the last bank of each kind
+    uint32_t access_pwd; // tried on every tag, 0 for none
+    uint8_t denials; // times in a row the current tag denied it
+    bool tried_new_pwd; // the access password that is being written was tried, too
+    bool tag_locked; // the last read needed a password that it didn't have
     // WriteMasks of the last write
     uint8_t written; // banks that now hold the new data
     uint8_t refused; // banks that the tag didn't take
     uint8_t too_big; // those of them that it has no room for
+    bool needs_pwd; // another password may get the refused ones written
     void* ctx;
 } UHFWorker;
 

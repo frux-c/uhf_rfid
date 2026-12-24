@@ -201,11 +201,12 @@ void uhf_tag_list_set_banks(
     furi_mutex_release(list->mutex);
 }
 
-void uhf_tag_list_set_read_tag(UHFTagList* list, const UHFTag* tag) {
+void uhf_tag_list_set_read_tag(UHFTagList* list, const UHFTag* tag, bool locked) {
     furi_check(furi_mutex_acquire(list->mutex, FuriWaitForever) == FuriStatusOk);
     UHFTagListEntry* entry = uhf_tag_list_lookup(list, &tag->epc);
     if(entry) {
         entry->read.banks_done = UHF_TAG_LIST_BANKS;
+        entry->read.locked = locked;
         uhf_tag_list_store_tag(list, entry - list->entries, tag);
     }
     furi_mutex_release(list->mutex);
