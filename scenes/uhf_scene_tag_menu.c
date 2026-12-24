@@ -21,11 +21,9 @@ void uhf_scene_tag_menu_on_enter(void* ctx) {
     submenu_add_item(
         submenu, "Info", SubmenuIndexInfo, uhf_scene_tag_menu_submenu_callback, uhf_app);
     submenu_add_item(
-        submenu,
-        "Write to Another Tag",
-        SubmenuIndexWrite,
-        uhf_scene_tag_menu_submenu_callback,
-        uhf_app);
+        submenu, "Write to Tag", SubmenuIndexWrite, uhf_scene_tag_menu_submenu_callback, uhf_app);
+
+    uhf_add_tag_menu_items(uhf_app, uhf_scene_tag_menu_submenu_callback);
 
     submenu_set_selected_item(
         submenu, scene_manager_get_scene_state(uhf_app->scene_manager, UHFSceneTagMenu));
@@ -41,6 +39,8 @@ bool uhf_scene_tag_menu_on_event(void* ctx, SceneManagerEvent event) {
     if(event.type == SceneManagerEventTypeCustom) {
         scene_manager_set_scene_state(uhf_app->scene_manager, UHFSceneTagMenu, event.event);
         if(event.event == SubmenuIndexSave) {
+            scene_manager_set_scene_state(
+                uhf_app->scene_manager, UHFSceneSaveName, UHFSaveModeTag);
             scene_manager_next_scene(uhf_app->scene_manager, UHFSceneSaveName);
             consumed = true;
         } else if(event.event == SubmenuIndexInfo) {
@@ -49,6 +49,8 @@ bool uhf_scene_tag_menu_on_event(void* ctx, SceneManagerEvent event) {
         } else if(event.event == SubmenuIndexWrite) {
             scene_manager_next_scene(uhf_app->scene_manager, UHFSceneWriteTag);
             consumed = true;
+        } else {
+            consumed = uhf_open_tag_menu_item(uhf_app, event.event);
         }
     }
 
