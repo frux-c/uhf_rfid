@@ -366,6 +366,25 @@ static void write_memory(const uint8_t* cmd) {
     reply(1, 0x49, payload, 4 + epc->size, ANSWER_MS);
 }
 
+static void kill_tag(const uint8_t* cmd) {
+    static const uint8_t none[4];
+    SimTag* tag = reach_tag(0x12);
+    if(!tag) return;
+    tag->kill_tries++;
+    const uint8_t* pwd = uhf_tag_get_kill_pwd(&tag->tag);
+    if(!pwd || !memcmp(pwd, none, 4)) {
+        reply_error(0xD0, tag, ANSWER_MS); // can't be killed
+    } else if(memcmp(cmd + 5, pwd, 4)) {
+        reply_error(0x12, NULL, NO_ANSWER_MS(sim.query_q)); // it goes silent
+    } else {
+        tag->absent = true;
+        if(tag->kill_reply_lost)
+            reply_error(0x12, NULL, ANSWER_MS);
+        else
+            reply_ok(0x65);
+    }
+}
+
 static void reply_info(uint8_t which) {
     static const char* const texts[] = {"M100 26dBm V1.0", "V2.3.5", "MagicRf"};
     uint8_t payload[32] = {which};
@@ -424,6 +443,9 @@ static void handle(const uint8_t* cmd) {
         break;
     case 0x49:
         write_memory(cmd);
+        break;
+    case 0x65:
+        kill_tag(cmd);
         break;
     case 0xAB:
         sim.channel = cmd[5];

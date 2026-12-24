@@ -71,6 +71,9 @@ static const uint8_t uhf_worker_power_steps[] = {0, 2, 8, 4};
 // Tries to read back what was written
 #define UHF_WORKER_CHECK_TRIES        12
 
+#define UHF_WORKER_KILL_TRIES     40
+#define UHF_WORKER_KILL_TID_READS 8
+
 // Stop using the access password on a tag that denied it this often
 #define UHF_WORKER_MAX_DENIALS 4
 
@@ -1020,6 +1023,42 @@ static UHFWorkerEvent access_current_tag(UHFWorker* uhf_worker) {
     return event;
 }
 
+// Kill the current tag, if it is the only one around. A tag that gets a wrong password goes
+// silent for a moment, a killed one for good.
+static UHFWorkerEvent kill_tag(UHFWorker* uhf_worker) {
+    UHFWorkerEvent event = access_current_tag(uhf_worker);
+    if(event != UHFWorkerEventSuccess) return event;
+    UHFTag* uhf_tag = uhf_worker->uhf_tag_wrapper->uhf_tag;
+    M100Module* module = uhf_worker->module;
+    module->access_pwd = 0; // a wrong one closes the TID
+    // copies of a tag look like one, except for the TID
+    const UHFBank* tid = &uhf_tag->tid;
+    size_t silent = 0;
+    for(size_t same = 0; tid->size && same < UHF_WORKER_KILL_TID_READS;) {
+        WriteCheck check = check_words(uhf_worker, uhf_tag, TIDBank, 0, tid->data, tid->size);
+        if(uhf_worker_stopping(uhf_worker)) return UHFWorkerEventAborted;
+        if(check == WriteCheckSame) {
+            same++;
+        } else if(check != WriteCheckNoAnswer) {
+            return UHFWorkerEventFail;
+        } else if(++silent > UHF_WORKER_KILL_TID_READS) {
+            return UHFWorkerEventNoAnswer;
+        }
+    }
+    for(size_t i = 0; i < UHF_WORKER_KILL_TRIES && !uhf_worker_stopping(uhf_worker); i++) {
+        set_write_link(uhf_worker);
+        M100ResponseType status = m100_kill(module, uhf_tag, uhf_worker->kill_pwd);
+        if(status == M100SuccessResponse) return UHFWorkerEventSuccess;
+        if(tag_refused(status)) return UHFWorkerEventFail;
+        next_write_link(uhf_worker);
+    }
+    // is it still there, or did the answer to the kill get lost?
+    uint8_t pc[] = {uhf_tag->epc.pc >> 8, uhf_tag->epc.pc & 0xFF};
+    WriteCheck check = check_words(uhf_worker, uhf_tag, EPCBank, 1, pc, sizeof(pc));
+    if(uhf_worker_stopping(uhf_worker)) return UHFWorkerEventAborted;
+    return check == WriteCheckNoAnswer ? UHFWorkerEventNoAnswer : UHFWorkerEventFail;
+}
+
 // Reading word 4 of the RFU bank lights the LED of some Kiloway tags, so keep doing that.
 // The callback tells whenever the tag starts (Success) or stops (Fail) answering.
 static UHFWorkerEvent flash_led(UHFWorker* uhf_worker) {
@@ -1168,6 +1207,9 @@ int32_t uhf_worker_task(void* ctx) {
         break;
     case UHFWorkerStateFlashLed:
         event = flash_led(uhf_worker);
+        break;
+    case UHFWorkerStateKillTag:
+        event = kill_tag(uhf_worker);
         break;
     case UHFWorkerStateReadTemperature:
         event = read_temperature(uhf_worker);

@@ -19,6 +19,7 @@ typedef enum {
     // extra functions of some chips, on the tag in uhf_tag_wrapper
     UHFWorkerStateFlashLed,
     UHFWorkerStateReadTemperature,
+    UHFWorkerStateKillTag, // with kill_pwd
     // Transition
     UHFWorkerStateStop,
 } UHFWorkerState;
@@ -30,6 +31,7 @@ typedef enum {
     UHFWorkerEventAborted,
     UHFWorkerEventCardDetected, // a new tag was added to tag_list
     UHFWorkerEventManyTags, // nothing was written, because it isn't clear to which tag
+    UHFWorkerEventNoAnswer, // the tag was there, but stopped answering
     UHFWorkerEventLocked, // the tag wants an access password, or another one
 } UHFWorkerEvent;
 
@@ -78,6 +80,7 @@ typedef struct UHFWorker {
     uint8_t refused; // banks that the tag didn't take
     uint8_t too_big; // those of them that it has no room for
     bool needs_pwd; // another password may get the refused ones written
+    uint32_t kill_pwd;
     int16_t temperature; // in tenths of a degree C, from UHFWorkerStateReadTemperature
     void* ctx;
 } UHFWorker;

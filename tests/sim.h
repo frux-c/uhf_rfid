@@ -21,6 +21,7 @@ typedef struct {
     bool tid_locked; // refuses writes to the TID
     bool tid_ignores_writes; // claims success and changes nothing
     bool epc_ignores_writes;
+    bool kill_reply_lost;
     uint16_t min_write_power; // says no to writes below that
     uint16_t weak_below; // says that it needs more power for writes below that
     uint8_t dies_after; // words of the next EPC write, then it loses power for a moment
@@ -31,7 +32,7 @@ typedef struct {
     bool locked; // writes, and reading the RFU bank, take its access password
     uint16_t sensor_code; // NMV2D: word 8 of the RFU bank; 0 if there is no sensor
     // what the module did to it
-    size_t reads, writes, led_reads;
+    size_t reads, writes, led_reads, kill_tries;
     uint32_t first_read_at;
 } SimTag;
 

@@ -161,6 +161,9 @@ M100ResponseType
 /** Stop continuous polling and drop any frames still in flight. */
 bool m100_multi_poll_stop(M100Module* module);
 
+/** Kill the selected tag for good. Its kill password must not be 0. */
+M100ResponseType m100_kill(M100Module* module, UHFTag* uhf_tag, uint32_t kill_pwd);
+
 void m100_enable_write_mask(M100Module* module, WriteMask mask);
 void m100_disable_write_mask(M100Module* module, WriteMask mask);
 bool m100_is_write_mask_enabled(M100Module* module, WriteMask mask);

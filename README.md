@@ -46,7 +46,7 @@ This repository contains a UHF RFID application developed for FlipperZero, a ver
   - [x] Set Frequency Hopping
   - [x] Set the access password to use for locked tags
   - [x] Set or reset a tag's access and kill passwords (in the editor, then **Write to Tag**)
-  - [ ] Kill Tag
+  - [x] Kill Tag (tested in simulation only)
 - [x] Edit read and saved tags, and create new ones
   - [x] EPC, PC, TID, User, passwords and RFU, with the CRC worked out automatically
   - [x] Build a TID from the fields of the GS1 Tag Data Standard

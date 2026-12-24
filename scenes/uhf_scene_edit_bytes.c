@@ -12,6 +12,7 @@ static const char* const uhf_scene_edit_bytes_headers[] = {
     [UHFEditAccessPwd] = "Access password",
     [UHFEditTidSerial] = "Serial number",
     [UHFEditUsedPwd] = "Access password",
+    [UHFEditUsedKillPwd] = "Kill password (not 0)",
 };
 
 static void uhf_scene_edit_bytes_callback(void* ctx) {
@@ -85,6 +86,10 @@ bool uhf_scene_edit_bytes_on_event(void* ctx, SceneManagerEvent event) {
     if(uhf_editor_store_bytes(&uhf_app->editor)) {
         if(uhf_app->editor.target == UHFEditUsedPwd) {
             return uhf_scene_edit_bytes_use_password(uhf_app);
+        }
+        if(uhf_app->editor.target == UHFEditUsedKillPwd) {
+            scene_manager_set_scene_state(
+                uhf_app->scene_manager, UHFSceneKillTag, UHFKillStepConfirm);
         }
         return scene_manager_previous_scene(uhf_app->scene_manager);
     }

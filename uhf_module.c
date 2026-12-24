@@ -319,6 +319,22 @@ M100ResponseType m100_get_select_param(M100Module* module, UHFEpc* mask) {
     return M100SuccessResponse;
 }
 
+M100ResponseType m100_kill(M100Module* module, UHFTag* uhf_tag, uint32_t kill_pwd) {
+    uint8_t cmd[sizeof(CMD_INACTIVATE_KILL_TAG_DATA)];
+    size_t length = CMD_INACTIVATE_KILL_TAG.length;
+    memcpy(cmd, CMD_INACTIVATE_KILL_TAG.cmd, length);
+    cmd[5] = kill_pwd >> 24;
+    cmd[6] = kill_pwd >> 16;
+    cmd[7] = kill_pwd >> 8;
+    cmd[8] = kill_pwd;
+    cmd[length - 2] = checksum(cmd + 1, length - 3);
+    M100ResponseType rp_type = setup_and_send_rx(module, cmd, length);
+    if(rp_type != M100SuccessResponse) return rp_type;
+    Buffer* buffer = module->uart->buffer;
+    if(buffer->data[2] == M100_CMD_ERROR) return m100_error_response(buffer, uhf_tag);
+    return M100SuccessResponse;
+}
+
 void m100_enable_write_mask(M100Module* module, WriteMask mask) {
     module->write_mask |= mask;
 }

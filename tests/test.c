@@ -1231,6 +1231,63 @@ static void test_write_can_be_left(void) {
     sim_worker_free(worker);
 }
 
+static void test_kill(void) {
+    UHFWorker* worker = writing_worker(EPC_A);
+    worker->kill_pwd = 0x01020304;
+    SimTag* tag = sim_add_tag(EPC_A, TID_A, "", "0102 0304");
+    worker->uhf_tag_wrapper->uhf_tag->tid = tag->tag.tid;
+    tag->max_power = 21;
+    tag->garbled = 30;
+    // never with others around, not even far away, nor another tag than the one that was read
+    SimTag* other = sim_add_tag(EPC_C, TID_C, "", "0102 0304");
+    other->rssi = -80;
+    CHECK(sim_run(worker, UHFWorkerStateKillTag, 20000) == UHFWorkerEventManyTags);
+    tag->absent = true;
+    CHECK(sim_run(worker, UHFWorkerStateKillTag, 20000) == UHFWorkerEventFail);
+    CHECK(!tag->kill_tries && !other->kill_tries && !other->absent);
+    tag->absent = false;
+    other->absent = true;
+    worker->kill_pwd = 0x01020305; // wrong
+    CHECK(sim_run(worker, UHFWorkerStateKillTag, 20000) == UHFWorkerEventFail);
+    CHECK(!tag->absent);
+    worker->kill_pwd = 0x01020304;
+    CHECK(sim_run(worker, UHFWorkerStateKillTag, 20000) == UHFWorkerEventSuccess);
+    CHECK(tag->absent);
+    check_module_restored(worker, 26);
+    // a tag without a kill password can't be killed
+    sim_add_tag(EPC_A, TID_A, "", RFU);
+    CHECK(sim_run(worker, UHFWorkerStateKillTag, 20000) == UHFWorkerEventFail);
+    CHECK(!sim.tags[2].absent);
+    sim_worker_free(worker);
+}
+
+// Two copies of a tag look like one. Only their TIDs differ.
+static void test_kill_not_a_copy(void) {
+    for(size_t i = 0; i < 20; i++) {
+        sim.tag_count = 0;
+        SimTag* tag = sim_add_tag(EPC_A, TID_A, "", "0102 0304");
+        SimTag* copy = sim_add_tag(EPC_A, TID_B, "", "0102 0304");
+        UHFWorker* worker = writing_worker(EPC_A);
+        worker->uhf_tag_wrapper->uhf_tag->tid = tag->tag.tid;
+        worker->kill_pwd = 0x01020304;
+        CHECK(sim_run(worker, UHFWorkerStateKillTag, 20000) == UHFWorkerEventFail);
+        CHECK(!tag->kill_tries && !copy->kill_tries);
+        sim_worker_free(worker);
+    }
+}
+
+static void test_kill_reply_lost(void) {
+    SimTag* tag = sim_add_tag(EPC_A, TID_A, "", "0102 0304");
+    tag->kill_reply_lost = true;
+    UHFWorker* worker = writing_worker(EPC_A);
+    worker->uhf_tag_wrapper->uhf_tag->tid = tag->tag.tid;
+    worker->kill_pwd = 0x01020304;
+    CHECK(sim_run(worker, UHFWorkerStateKillTag, 20000) == UHFWorkerEventNoAnswer);
+    CHECK(tag->absent && tag->kill_tries == 1);
+    check_module_restored(worker, 26);
+    sim_worker_free(worker);
+}
+
 // Extra functions
 
 static void test_led(void) {
@@ -1723,6 +1780,9 @@ int main(void) {
         TEST(write_not_the_next_tag),
         TEST(write_mix_calls_another),
         TEST(write_can_be_left),
+        TEST(kill),
+        TEST(kill_not_a_copy),
+        TEST(kill_reply_lost),
         TEST(led),
         TEST(temperature),
         TEST(editor),

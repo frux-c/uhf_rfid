@@ -49,6 +49,7 @@ enum UHFCustomEvent {
     UHFCustomEventWorkerFail,
     UHFCustomEventWorkerManyTags,
     UHFCustomEventWorkerLocked,
+    UHFCustomEventWorkerNoAnswer,
     UHFCustomEventTextInputDone,
     UHFCustomEventTagListChanged,
     UHFCustomEventTagListSave,
@@ -87,6 +88,13 @@ typedef enum {
     UHFWriteStepWrite,
     UHFWriteStepPasswordAsked, // and left without entering one, if it stays at this
 } UHFWriteStep;
+
+// Scene state of UHFSceneKillTag
+typedef enum {
+    UHFKillStepAskPassword,
+    UHFKillStepPasswordAsked, // and left without entering one, if it stays at this
+    UHFKillStepConfirm,
+} UHFKillStep;
 
 // Scene state of UHFSceneSpecial: which extra function of the chip it uses
 typedef enum {

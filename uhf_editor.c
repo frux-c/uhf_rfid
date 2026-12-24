@@ -163,6 +163,10 @@ uint8_t uhf_editor_load_bytes(UHFEditor* editor, UHFEditTarget target) {
         data = editor->used_pwd;
         size = UHF_PASSWORD_BYTES;
         break;
+    case UHFEditUsedKillPwd:
+        data = editor->used_kill_pwd;
+        size = UHF_PASSWORD_BYTES;
+        break;
     case UHFEditTidSerial:
         data = editor->tid.serial;
         size = uhf_tid_serial_bytes(editor->tid.value[UHFTidSerialSize]);
@@ -221,6 +225,10 @@ bool uhf_editor_store_bytes(UHFEditor* editor) {
         break;
     case UHFEditUsedPwd:
         memcpy(editor->used_pwd, bytes, UHF_PASSWORD_BYTES);
+        break;
+    case UHFEditUsedKillPwd:
+        if(!uhf_pwd_to_number(bytes)) return false; // can't kill a tag
+        memcpy(editor->used_kill_pwd, bytes, UHF_PASSWORD_BYTES);
         break;
     case UHFEditTidNumber:
         if(word > uhf_tid_field_max(editor->number_field)) return false;
