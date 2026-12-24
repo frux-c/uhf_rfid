@@ -62,3 +62,28 @@ void furi_thread_free(FuriThread* thread);
 void furi_thread_start(FuriThread* thread);
 void furi_thread_join(FuriThread* thread);
 FuriThreadState furi_thread_get_state(FuriThread* thread);
+
+typedef struct {
+    char text[1024];
+} FuriString;
+FuriString* furi_string_alloc(void);
+FuriString* furi_string_alloc_set(const char* text);
+FuriString* furi_string_alloc_printf(const char* format, ...);
+void furi_string_free(FuriString* string);
+const char* furi_string_get_cstr(const FuriString* string);
+size_t furi_string_size(const FuriString* string);
+bool furi_string_empty(const FuriString* string);
+void furi_string_reset(FuriString* string);
+int furi_string_cmp_str(const FuriString* string, const char* text);
+bool furi_string_end_with(const FuriString* string, const char* end);
+int furi_string_printf(FuriString* string, const char* format, ...);
+int furi_string_cat_printf(FuriString* string, const char* format, ...);
+void furi_string_cat_str(FuriString* string, const char* text);
+void furi_shim_string_set(FuriString* string, const char* text);
+#define furi_string_set(string, other) \
+    furi_shim_string_set(              \
+        string,                        \
+        _Generic((other), FuriString *: ((FuriString*)(other))->text, default: (const char*)(other)))
+
+void* furi_record_open(const char* name);
+void furi_record_close(const char* name);

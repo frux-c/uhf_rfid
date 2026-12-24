@@ -72,6 +72,15 @@ void uhf_tag_set_tid_size(UHFTag* uhf_tag, size_t size);
 void uhf_tag_set_user(UHFTag* uhf_tag, const uint8_t* data_in, size_t size);
 void uhf_tag_set_user_size(UHFTag* uhf_tag, size_t size);
 
+typedef enum {
+    UHFTagMergeNothingNew,
+    UHFTagMergeMore, // known now has what was missing
+    UHFTagMergeDifferent, // another tag, or its data changed
+} UHFTagMerge;
+
+/** Compare two reads of a tag, and complete known if found has more of a bank. */
+UHFTagMerge uhf_tag_merge(UHFTag* known, const UHFTag* found);
+
 /** TID, User or RFU bank of the tag. */
 UHFBank* uhf_tag_get_bank(UHFTag* uhf_tag, BankType bank);
 

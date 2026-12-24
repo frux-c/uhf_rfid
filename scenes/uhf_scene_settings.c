@@ -3,6 +3,7 @@
 
 static const char* const on_off[] = {"Off", "On"};
 static const char* const yes_no[] = {"No", "Yes"};
+static const char* const multi_read_banks[] = {"EPC", "All banks"};
 
 // Item order in the list; write toggles follow the module settings
 enum {
@@ -10,6 +11,7 @@ enum {
     UHFSettingsItemPower,
     UHFSettingsItemRegion,
     UHFSettingsItemHopping,
+    UHFSettingsItemMultiRead,
     UHFSettingsItemWriteFirst,
 };
 
@@ -87,7 +89,9 @@ static void uhf_settings_set_module_power(VariableItem* item) {
     M100Module* module = uhf_app->worker->module;
     uint8_t index = variable_item_get_current_value_index(item);
     if(index < POWER_DBM_COUNT && m100_set_transmitting_power(module, POWER_DBM[index])) {
+        uhf_app->worker->settings.power = POWER_DBM[index];
         uhf_app->worker->power = POWER_DBM[index];
+        uhf_device_save_settings(&uhf_app->worker->settings);
     } else {
         m100_get_transmitting_power(module);
     }
@@ -95,9 +99,13 @@ static void uhf_settings_set_module_power(VariableItem* item) {
 }
 
 static void uhf_settings_set_module_working_region(VariableItem* item) {
-    M100Module* module = variable_item_get_context(item);
+    UHFApp* uhf_app = variable_item_get_context(item);
+    M100Module* module = uhf_app->worker->module;
     uint8_t index = variable_item_get_current_value_index(item);
-    if(index < WORKING_REGIONS_COUNT) m100_set_working_region(module, WORKING_REGIONS[index]);
+    if(index < WORKING_REGIONS_COUNT && m100_set_working_region(module, WORKING_REGIONS[index])) {
+        uhf_app->worker->settings.region = WORKING_REGIONS[index];
+        uhf_device_save_settings(&uhf_app->worker->settings);
+    }
     uhf_settings_show_region(item, module);
 }
 
@@ -105,6 +113,14 @@ static void uhf_settings_set_module_hopping(VariableItem* item) {
     M100Module* module = variable_item_get_context(item);
     m100_set_freq_hopping(module, variable_item_get_current_value_index(item) == 1);
     uhf_settings_show_hopping(item, module);
+}
+
+static void uhf_settings_set_multi_read(VariableItem* item) {
+    UHFApp* uhf_app = variable_item_get_context(item);
+    uint8_t index = variable_item_get_current_value_index(item);
+    uhf_app->worker->settings.read_banks = index == 1;
+    uhf_device_save_settings(&uhf_app->worker->settings);
+    variable_item_set_current_value_text(item, multi_read_banks[index]);
 }
 
 static void uhf_settings_set_write_mask(VariableItem* item) {
@@ -144,12 +160,18 @@ void uhf_scene_settings_on_enter(void* ctx) {
         "Region",
         WORKING_REGIONS_COUNT,
         uhf_settings_set_module_working_region,
-        uhf_module);
+        uhf_app);
     uhf_settings_show_region(item, uhf_module);
 
     item = variable_item_list_add(
         variable_item_list, "Freq Hopping", 2, uhf_settings_set_module_hopping, uhf_module);
     uhf_settings_show_hopping(item, uhf_module);
+
+    item = variable_item_list_add(
+        variable_item_list, "Multi Read", 2, uhf_settings_set_multi_read, uhf_app);
+    uint8_t multi_read_index = uhf_app->worker->settings.read_banks ? 1 : 0;
+    variable_item_set_current_value_index(item, multi_read_index);
+    variable_item_set_current_value_text(item, multi_read_banks[multi_read_index]);
 
     for(size_t i = 0; i < COUNT_OF(uhf_settings_write_items); i++) {
         uint8_t value_index =

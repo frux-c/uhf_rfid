@@ -49,9 +49,23 @@ void uhf_format_banks(FuriString* out, uint8_t banks, size_t per_line) {
     }
 }
 
-void uhf_format_pc_crc(FuriString* out, UHFTag* uhf_tag) {
-    furi_string_cat_printf(
-        out, "PC %04X  CRC %04X", uhf_tag_get_epc_pc(uhf_tag), uhf_tag_get_epc_crc(uhf_tag));
+void uhf_widget_add_field(
+    Widget* widget,
+    uint8_t x,
+    uint8_t value_x,
+    uint8_t y,
+    const char* label,
+    const char* value) {
+    widget_add_string_element(widget, x, y, AlignLeft, AlignTop, FontPrimary, label);
+    widget_add_string_element(widget, value_x, y, AlignLeft, AlignTop, FontKeyboard, value);
+}
+
+void uhf_widget_add_pc_crc(Widget* widget, uint8_t y, UHFTag* uhf_tag) {
+    char value[5];
+    snprintf(value, sizeof(value), "%04X", uhf_tag_get_epc_pc(uhf_tag));
+    uhf_widget_add_field(widget, 2, 19, y, "PC", value);
+    snprintf(value, sizeof(value), "%04X", uhf_tag_get_epc_crc(uhf_tag));
+    uhf_widget_add_field(widget, 54, 79, y, "CRC", value);
 }
 
 bool uhf_custom_event_callback(void* ctx, uint32_t event) {
@@ -100,6 +114,8 @@ UHFApp* uhf_alloc() {
     uhf_app->worker->uhf_tag_wrapper = uhf_tag_wrapper;
     uhf_app->uhf_device->uhf_tag_wrapper = uhf_tag_wrapper;
 
+    uhf_device_load_settings(&uhf_app->worker->settings);
+
     // Open Notification record
     uhf_app->notifications = furi_record_open(RECORD_NOTIFICATION);
 
@@ -135,6 +151,13 @@ UHFApp* uhf_alloc() {
     view_dispatcher_add_view(
         uhf_app->view_dispatcher, UHFViewWidget, widget_get_view(uhf_app->widget));
 
+    // Multi-read tag list
+    uhf_app->tag_list_view = uhf_tag_list_view_alloc(uhf_app->worker->tag_list);
+    view_dispatcher_add_view(
+        uhf_app->view_dispatcher,
+        UHFViewTagList,
+        uhf_tag_list_view_get_view(uhf_app->tag_list_view));
+
     return uhf_app;
 }
 
@@ -160,6 +183,10 @@ void uhf_free(UHFApp* uhf_app) {
     // Custom Widget
     view_dispatcher_remove_view(uhf_app->view_dispatcher, UHFViewWidget);
     widget_free(uhf_app->widget);
+
+    // Multi-read tag list (before the worker, which owns the list it shows)
+    view_dispatcher_remove_view(uhf_app->view_dispatcher, UHFViewTagList);
+    uhf_tag_list_view_free(uhf_app->tag_list_view);
 
     // Variable Item List
     view_dispatcher_remove_view(uhf_app->view_dispatcher, UHFViewVariableItemList);

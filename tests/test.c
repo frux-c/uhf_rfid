@@ -81,6 +81,22 @@ static void test_detect_can_be_left(void) {
     sim_worker_free(worker);
 }
 
+static void test_settings_restored(void) {
+    UHFWorker* worker = sim_worker();
+    worker->settings.power = 16;
+    worker->settings.region = WR_US;
+    sim.expected_power = 16;
+    sim.query_q = 1; // left over from an app that was cut off
+    CHECK(sim_run(worker, UHFWorkerStateVerify, 10000) == UHFWorkerEventSuccess);
+    check_module_restored(worker, 16);
+    CHECK(sim.region == WR_US && worker->module->region == WR_US);
+    // and it stays that way when reading
+    sim_add_tag(EPC_A, TID_A, "", RFU);
+    CHECK(sim_run(worker, UHFWorkerStateDetectSingle, 10000) == UHFWorkerEventSuccess);
+    check_module_restored(worker, 16);
+    sim_worker_free(worker);
+}
+
 // Reading one tag
 
 static UHFWorker* ready_worker(void) {
@@ -148,7 +164,7 @@ static void test_read_right_tag(void) {
     sim_add_tag(EPC_C, TID_C, "", RFU);
     UHFWorker* worker = ready_worker();
     UHFEpc target = sim.tags[1].tag.epc;
-    uhf_worker_set_target(worker, &target);
+    uhf_worker_set_target(worker, &target, true);
     sim_run(worker, UHFWorkerStateReadSelected, 20000);
     UHFTag* tag = worker->uhf_tag_wrapper->uhf_tag;
     // nothing rather than the other tag's
@@ -207,7 +223,7 @@ static void test_read_stray_answers(void) {
         sim.strays = 20;
         UHFWorker* worker = ready_worker();
         UHFEpc target = sim.tags[0].tag.epc;
-        uhf_worker_set_target(worker, &target);
+        uhf_worker_set_target(worker, &target, false);
         CHECK(sim_run(worker, UHFWorkerStateReadSelected, 20000) == UHFWorkerEventSuccess);
         UHFTag* tag = worker->uhf_tag_wrapper->uhf_tag;
         CHECK(HAS_TID(tag, TID_A) && HAS_RFU(tag, RFU) && tag->user.size == 0);
@@ -220,7 +236,7 @@ static void test_read_tag_removed(void) {
     UHFWorker* worker = ready_worker();
     UHFEpc target = sim_tag->tag.epc;
     sim_tag->absent = true;
-    uhf_worker_set_target(worker, &target);
+    uhf_worker_set_target(worker, &target, true);
     sim_run(worker, UHFWorkerStateReadSelected, 60000);
     CHECK(sim_run_time() < 8000); // gives up
     sim_run(worker, UHFWorkerStateDetectSingle, 500);
@@ -249,20 +265,158 @@ static void test_read_noisy_line(void) {
         SimTag* tag = sim_add_tag(EPC_A, TID_A, "", RFU);
         tag->max_power = 22;
         UHFWorker* worker = sim_worker();
+        worker->settings.region = i % 2 ? WR_US : 0; // or as it is
+        worker->settings.power = 24;
+        sim.expected_power = 24;
         sim.lost = sim.damaged = 3;
         if(sim_run(worker, UHFWorkerStateVerify, 10000) != UHFWorkerEventSuccess) {
             sim_worker_free(worker);
             continue;
         }
+        CHECK(sim.region == (i % 2 ? WR_US : WR_CHINA_900));
         CHECK(sim_run(worker, UHFWorkerStateDetectSingle, 30000) == UHFWorkerEventSuccess);
         const UHFTag* read = worker->uhf_tag_wrapper->uhf_tag;
         CHECK(HAS_EPC(read, EPC_A));
         CHECK(!memcmp(read->tid.data, tag->tag.tid.data, read->tid.size));
         if(HAS_TID(read, TID_A)) complete++;
-        CHECK(sim.power == 26 && sim.query_q == 4);
+        CHECK(sim.power == 24 && sim.query_q == 4);
         sim_worker_free(worker);
     }
     CHECK(complete >= 98);
+}
+
+// Reading many tags
+
+static size_t list_count_complete(UHFWorker* worker) {
+    size_t complete = 0;
+    UHFTag tag;
+    for(size_t i = 0; uhf_tag_list_get_tag(worker->tag_list, i, &tag); i++) {
+        for(size_t k = 0; k < sim.tag_count; k++) {
+            const UHFTag* real = &sim.tags[k].tag;
+            if(uhf_epc_equal(&real->epc, &tag.epc) && real->tid.size == tag.tid.size &&
+               !memcmp(real->tid.data, tag.tid.data, tag.tid.size) &&
+               real->rfu.size == tag.rfu.size)
+                complete++;
+        }
+    }
+    return complete;
+}
+
+static void add_tags(size_t count) {
+    for(size_t i = 0; i < count; i++) {
+        char epc[32], tid[64];
+        snprintf(epc, sizeof(epc), "E280 1160 6000 0209 0000 %04X", (unsigned)i);
+        snprintf(tid, sizeof(tid), "E280 1160 2000 0000 0000 %04X", (unsigned)i);
+        sim_add_tag(epc, tid, "", RFU);
+    }
+}
+
+static void test_inventory(void) {
+    add_tags(10);
+    UHFWorker* worker = ready_worker();
+    sim_run(worker, UHFWorkerStateDetectMultiple, 15000);
+    CHECK(uhf_tag_list_get_count(worker->tag_list) == 10);
+    CHECK(uhf_tag_list_get_read_count(worker->tag_list) == 10);
+    CHECK(list_count_complete(worker) == 10);
+    check_module_restored(worker, 26);
+
+    // nothing is left to read, so nothing is read again
+    size_t reads = 0, reads_after = 0;
+    for(size_t i = 0; i < sim.tag_count; i++)
+        reads += sim.tags[i].reads;
+    sim_run(worker, UHFWorkerStateDetectMultiple, 15000);
+    for(size_t i = 0; i < sim.tag_count; i++)
+        reads_after += sim.tags[i].reads;
+    CHECK(reads == reads_after);
+
+    // opening a finished tag doesn't need the tag
+    sim.tags[3].absent = true;
+    UHFEpc target = sim.tags[3].tag.epc;
+    uhf_worker_set_target(worker, &target, true);
+    CHECK(sim_run(worker, UHFWorkerStateReadSelected, 5000) == UHFWorkerEventSuccess);
+    CHECK(sim_run_time() < 50);
+    CHECK(worker->uhf_tag_wrapper->uhf_tag->tid.size == 12);
+    // but Retry really reads it again
+    sim.tags[3].absent = false;
+    reads = sim.tags[3].reads;
+    sim_run(worker, UHFWorkerStateReadSelected, 5000);
+    CHECK(sim.tags[3].reads > reads);
+    sim_worker_free(worker);
+}
+
+static void test_inventory_epc_only(void) {
+    add_tags(5);
+    UHFWorker* worker = ready_worker();
+    worker->settings.read_banks = false;
+    sim_run(worker, UHFWorkerStateDetectMultiple, 10000);
+    CHECK(uhf_tag_list_get_count(worker->tag_list) == 5);
+    for(size_t i = 0; i < sim.tag_count; i++)
+        CHECK(sim.tags[i].reads == 0);
+    sim_worker_free(worker);
+}
+
+// Finding tags comes before reading them
+static void test_inventory_new_tags_first(void) {
+    add_tags(20);
+    uint32_t start = furi_get_tick();
+    // one more tag every 400 ms: there is never a quiet second
+    for(size_t i = 0; i < 20; i++)
+        sim.tags[i].arrives_at = start + 400 * i;
+    // one that never answers a read, to keep the reader busy
+    sim_add_tag(EPC_C, TID_C, "", RFU)->min_power = 99;
+    UHFWorker* worker = ready_worker();
+    sim_run(worker, UHFWorkerStateDetectMultiple, 400 * 19 + 800);
+    CHECK(uhf_tag_list_get_count(worker->tag_list) == 21);
+    UHFTagListEntry entry;
+    size_t reads = 0;
+    for(size_t i = 0; i < 20; i++)
+        reads += sim.tags[i].reads;
+    CHECK(reads <= 10); // one short window, if a new tag was heard late
+    // a late tag shows up at once, even with the reader busy
+    sim.tags[0].absent = true;
+    sim_run(worker, UHFWorkerStateDetectMultiple, 20000);
+    SimTag* late = sim_add_tag(EPC_B, TID_B, "", RFU);
+    late->arrives_at = furi_get_tick() + 3000;
+    uint32_t arrives_at = late->arrives_at;
+    sim_run(worker, UHFWorkerStateDetectMultiple, 3000 + 1500);
+    CHECK(uhf_tag_list_find(worker->tag_list, &late->tag.epc, &entry));
+    CHECK(!late->first_read_at || late->first_read_at >= arrives_at + 1000);
+    sim_worker_free(worker);
+}
+
+static void test_inventory_difficult_tags(void) {
+    // the three real tags, each needing another power
+    SimTag* tag = sim_add_tag(EPC_A, TID_A, "", RFU);
+    tag->max_power = 21;
+    tag->garbled = 20;
+    tag = sim_add_tag(EPC_B, TID_B, "", RFU);
+    tag->min_power = 23;
+    tag->garbled = 60;
+    tag = sim_add_tag(EPC_C, TID_C, "", RFU);
+    tag->min_power = 17;
+    tag->max_power = 24;
+    tag->garbled = 30;
+    UHFWorker* worker = ready_worker();
+    sim_run(worker, UHFWorkerStateDetectMultiple, 12000);
+    CHECK(uhf_tag_list_get_count(worker->tag_list) == 3);
+    CHECK(list_count_complete(worker) == 3);
+    check_module_restored(worker, 26);
+    sim_worker_free(worker);
+}
+
+// Weakly heard at first: not finished until all of it was read
+static void test_inventory_comes_closer(void) {
+    SimTag* tag = sim_add_tag(EPC_A, TID_A, "", RFU);
+    tag->min_power = 99;
+    UHFWorker* worker = ready_worker();
+    sim_run(worker, UHFWorkerStateDetectMultiple, 60000);
+    CHECK(uhf_tag_list_get_count(worker->tag_list) == 1);
+    CHECK(uhf_tag_list_get_read_count(worker->tag_list) == 0);
+    tag->min_power = 0;
+    sim_run(worker, UHFWorkerStateDetectMultiple, 7000);
+    CHECK(uhf_tag_list_get_read_count(worker->tag_list) == 1);
+    CHECK(list_count_complete(worker) == 1);
+    sim_worker_free(worker);
 }
 
 // Next to the antenna, a tag answers on some channels only, and takes writes on fewer still
@@ -275,11 +429,16 @@ static void test_few_channels(void) {
         tag->last_channel = tag->first_channel + 9;
         tag->first_write_channel = tag->last_channel - 1;
         tag->weak_below = 26;
-        UHFWorker* worker = ready_worker();
-        m100_set_working_region(worker->module, WR_US);
+        UHFWorker* worker = sim_worker();
+        worker->settings.power = 26;
+        worker->settings.region = WR_US;
+        sim_run(worker, UHFWorkerStateVerify, 10000);
         CHECK(sim_run(worker, UHFWorkerStateDetectSingle, 30000) == UHFWorkerEventSuccess);
         CHECK(HAS_TID(worker->uhf_tag_wrapper->uhf_tag, TID_A));
         reads += sim_run_time();
+        check_module_restored(worker, 26);
+        sim_run(worker, UHFWorkerStateDetectMultiple, 5000);
+        CHECK(list_count_complete(worker) == 1);
         check_module_restored(worker, 26);
         UHFTag* source = uhf_tag_alloc();
         *source = *worker->uhf_tag_wrapper->uhf_tag;
@@ -322,6 +481,64 @@ static void test_region_unknown(void) {
         sim_run(worker, UHFWorkerStateDetectMultiple, 1000);
     }
     check_module_restored(worker, 26);
+    sim_worker_free(worker);
+}
+
+// Half a second in front of the antenna is enough, even with the reader busy
+static void test_inventory_passing_by(void) {
+    size_t found = 0;
+    for(size_t i = 0; i < 50; i++) {
+        sim.tag_count = 0;
+        for(size_t k = 0; k < 4; k++) {
+            char epc[32];
+            snprintf(epc, sizeof(epc), "E280 1160 6000 0209 0000 %04X", (unsigned)k);
+            sim_add_tag(epc, TID_B, "", RFU)->min_power = 99; // busy with these
+        }
+        UHFWorker* worker = ready_worker();
+        SimTag* tag = sim_add_tag(EPC_A, TID_A, "", RFU);
+        tag->arrives_at = furi_get_tick() + 5000 + sim_random(1000);
+        uint32_t leaves_at = tag->arrives_at + 500;
+        sim_run(worker, UHFWorkerStateDetectMultiple, leaves_at - furi_get_tick());
+        UHFTagListEntry entry;
+        if(uhf_tag_list_find(worker->tag_list, &tag->tag.epc, &entry)) found++;
+        sim_worker_free(worker);
+    }
+    CHECK(found >= 48);
+}
+
+// Tags that are carried around, with a noisy serial line on top
+static void test_inventory_moving_tags(void) {
+    size_t complete = 0, read = 0;
+    for(size_t i = 0; i < 30; i++) {
+        sim_reset();
+        for(size_t k = 0; k < i * 7; k++)
+            sim_random(2);
+        sim.lost = sim.damaged = i % 3;
+        add_tags(8);
+        for(size_t k = 0; k < sim.tag_count; k++) {
+            sim.tags[k].moving = 1500 + 400 * k;
+            sim.tags[k].garbled = 25;
+        }
+        UHFWorker* worker = ready_worker();
+        sim_run(worker, UHFWorkerStateDetectMultiple, 40000);
+        CHECK(uhf_tag_list_get_count(worker->tag_list) == 8); // and nothing made up
+        complete += list_count_complete(worker);
+        read += uhf_tag_list_get_read_count(worker->tag_list);
+        CHECK(sim.power == 26 && sim.query_q == 4);
+        sim_worker_free(worker);
+    }
+    CHECK(complete >= 235 && read >= 235); // of 240
+}
+
+static void test_inventory_full_list(void) {
+    add_tags(40);
+    UHFWorker* worker = ready_worker();
+    sim_run(worker, UHFWorkerStateDetectMultiple, 40000);
+    CHECK(uhf_tag_list_get_count(worker->tag_list) == UHF_TAG_LIST_MAX);
+    CHECK(list_count_complete(worker) == UHF_TAG_LIST_MAX);
+    // starting over frees everything
+    uhf_tag_list_reset(worker->tag_list);
+    CHECK(uhf_tag_list_get_count(worker->tag_list) == 0);
     sim_worker_free(worker);
 }
 
@@ -658,6 +875,24 @@ static void test_write_short_rfu(void) {
     }
 }
 
+// Opening the tag from the list again must not show what it held before
+static void test_write_updates_list(void) {
+    SimTag* tag = sim_add_tag(EPC_A, TID_A, "1111", RFU);
+    UHFWorker* worker = ready_worker();
+    sim_run(worker, UHFWorkerStateDetectMultiple, 5000);
+    CHECK(uhf_tag_list_get_read_count(worker->tag_list) == 1);
+    UHFEpc target = tag->tag.epc;
+    uhf_worker_set_target(worker, &target, true);
+    sim_run(worker, UHFWorkerStateReadSelected, 5000);
+    worker->uhf_tag_wrapper->uhf_tag->user.data[0] = 0x99;
+    m100_enable_write_mask(worker->module, WRITE_USER);
+    CHECK(sim_run(worker, UHFWorkerStateWriteSingle, 20000) == UHFWorkerEventSuccess);
+    uhf_worker_set_target(worker, &target, true);
+    CHECK(sim_run(worker, UHFWorkerStateReadSelected, 5000) == UHFWorkerEventSuccess);
+    CHECK(worker->uhf_tag_wrapper->uhf_tag->user.data[0] == 0x99);
+    sim_worker_free(worker);
+}
+
 // The module missed the command to look for other tags
 static void test_write_look_again(void) {
     SimTag* tag = sim_add_tag(EPC_A, TID_A, "", RFU);
@@ -807,7 +1042,7 @@ static void test_stray_errors(void) {
         sim.strays = 2;
         UHFWorker* worker = ready_worker();
         UHFEpc target = sim.tags[0].tag.epc;
-        uhf_worker_set_target(worker, &target);
+        uhf_worker_set_target(worker, &target, false);
         sim_run(worker, UHFWorkerStateReadSelected, 20000);
         UHFTag* tag = worker->uhf_tag_wrapper->uhf_tag;
         if(!HAS_TID(tag, TID_A) || !HAS_RFU(tag, "0000 0001 0000 0002") || tag->user.size != 6)
@@ -818,10 +1053,23 @@ static void test_stray_errors(void) {
 }
 static void test_restart(void) {
     UHFWorker* worker = ready_worker();
+    worker->settings.read_banks = false;
     SimTag* late = sim_add_tag(EPC_A, TID_A, "", RFU);
     late->arrives_at = furi_get_tick() + 300000;
     sim_run(worker, UHFWorkerStateDetectMultiple, 305000);
     CHECK(uhf_tag_list_get_count(worker->tag_list) == 1);
+    sim_worker_free(worker);
+}
+static void test_weak_target(void) {
+    SimTag* tag = sim_add_tag(EPC_A, TID_A, "", RFU);
+    UHFWorker* worker = ready_worker();
+    worker->settings.read_banks = false;
+    sim_run(worker, UHFWorkerStateDetectMultiple, 1000);
+    tag->min_power = 99;
+    UHFEpc target = tag->tag.epc;
+    uhf_worker_set_target(worker, &target, true);
+    sim_run(worker, UHFWorkerStateReadSelected, 60000);
+    CHECK(uhf_tag_list_get_read_count(worker->tag_list) == 0);
     sim_worker_free(worker);
 }
 static void test_late_other(void) {
@@ -835,6 +1083,28 @@ static void test_late_other(void) {
         sim_worker_free(worker);
     }
 }
+static void test_stray_inventory(void) {
+    size_t cut = 0;
+    for(size_t i = 0; i < 50; i++) {
+        sim_reset();
+        for(size_t k = 0; k < i; k++)
+            sim_random(2);
+        for(size_t t = 0; t < 10; t++) {
+            char epc[32], tid[64];
+            snprintf(epc, sizeof(epc), "E280 1160 6000 0209 0000 %04X", (unsigned)t);
+            snprintf(tid, sizeof(tid), "E280 1160 2000 0000 0000 %04X", (unsigned)t);
+            sim_add_tag(
+                epc, tid, t % 2 ? "1111 2222 3333 4444" : "", t % 2 ? "0000 0001 0000 0002" : RFU);
+        }
+        sim.strays = 2;
+        UHFWorker* worker = ready_worker();
+        sim_run(worker, UHFWorkerStateDetectMultiple, 20000);
+        cut += uhf_tag_list_get_read_count(worker->tag_list) - list_count_complete(worker);
+        sim_worker_free(worker);
+    }
+    CHECK(cut == 0);
+}
+
 static void test_umi(void) {
     SimTag* tag = sim_add_tag(EPC_A, TID_A, "1111 2222", RFU);
     UHFWorker* worker = writing_worker(EPC_B);
@@ -869,6 +1139,20 @@ static void test_unanswered_unreadable(void) {
     }
 }
 
+// Tags that show up but can't be read must not keep the others from being finished
+static void test_unreadable_neighbors(void) {
+    add_tags(8);
+    for(size_t i = 0; i < 6; i++) {
+        char epc[32];
+        snprintf(epc, sizeof(epc), "DEAD 0000 %04X", (unsigned)i);
+        sim_add_tag(epc, TID_B, "", RFU)->min_power = 99;
+    }
+    UHFWorker* worker = ready_worker();
+    sim_run(worker, UHFWorkerStateDetectMultiple, 15000);
+    CHECK(uhf_tag_list_get_read_count(worker->tag_list) == 8);
+    sim_worker_free(worker);
+}
+
 #define TEST(name) {#name, test_##name}
 
 int main(void) {
@@ -881,6 +1165,7 @@ int main(void) {
         TEST(detect_missing),
         TEST(detect_other_baudrate),
         TEST(detect_can_be_left),
+        TEST(settings_restored),
         TEST(read_tag),
         TEST(read_garbled),
         TEST(read_needs_other_power),
@@ -890,9 +1175,17 @@ int main(void) {
         TEST(read_tag_removed),
         TEST(read_short_reply),
         TEST(read_noisy_line),
+        TEST(inventory),
+        TEST(inventory_epc_only),
+        TEST(inventory_new_tags_first),
+        TEST(inventory_difficult_tags),
+        TEST(inventory_comes_closer),
         TEST(few_channels),
         TEST(hopping_off),
         TEST(region_unknown),
+        TEST(inventory_passing_by),
+        TEST(inventory_moving_tags),
+        TEST(inventory_full_list),
         TEST(write_epc),
         TEST(write_lost_reply),
         TEST(write_all_banks),
@@ -909,6 +1202,7 @@ int main(void) {
         TEST(write_ignored),
         TEST(write_only_what_is_known),
         TEST(write_short_rfu),
+        TEST(write_updates_list),
         TEST(write_look_again),
         TEST(write_long_user_bank),
         TEST(write_needs_other_power),
@@ -922,8 +1216,18 @@ int main(void) {
         TEST(umi),
         TEST(second_part),
         TEST(unanswered_unreadable),
+        TEST(weak_target),
         TEST(late_other),
         TEST(stray_errors),
+        TEST(stray_inventory),
+        TEST(unreadable_neighbors),
+        TEST(file_save_and_load),
+        TEST(file_save_list),
+        TEST(file_unread_user),
+        TEST(file_save_again),
+        TEST(file_save_one_then_all),
+        TEST(file_many_saves),
+        TEST(file_settings),
     };
     for(size_t i = 0; i < COUNT_OF(tests); i++) {
         test_name = tests[i].name;

@@ -16,10 +16,24 @@
 #define UHF_WORKER_POWER_TRIES       3
 #define UHF_WORKER_QUERY_TRIES       5
 
+// Reading the other banks means pausing the inventory, and finding new tags matters
+// more. So wait until no new tag has shown up for a while (unless the list is full),
+// read in short windows, and always scan in between.
+#define UHF_WORKER_BANKS_QUIET_MS    1000
+#define UHF_WORKER_BANKS_WINDOW_MS   250 // a tag passing by quickly must not be missed
+// The more tags there are, the longer it takes to hear from all of them
+#define UHF_WORKER_BANKS_SCAN_MS     150
+#define UHF_WORKER_BANKS_SCAN_TAG_MS 15
+#define UHF_WORKER_BANKS_SCAN_MAX_MS 500
+// Tries in a row, each at another transmit power, before a tag is left alone for a while,
+// for longer each time
+#define UHF_WORKER_BANKS_VISIT_TRIES 4
+#define UHF_WORKER_BANKS_BACKOFF_MS  125
+#define UHF_WORKER_BANKS_BACKOFF_MAX 2 // doublings: 0.5 s
 // Not answering at some length: try shorter reads, which get through more easily. That
 // can also just be a weak signal, so search again a few times before settling for less.
-#define UHF_WORKER_BANKS_MAX_FAILS  (3 * COUNT_OF(uhf_worker_power_steps))
-#define UHF_WORKER_BANKS_MAX_ROUNDS 2
+#define UHF_WORKER_BANKS_MAX_FAILS   (3 * COUNT_OF(uhf_worker_power_steps))
+#define UHF_WORKER_BANKS_MAX_ROUNDS  2
 
 // How far below the set transmit power to go, in dB. A tag next to the antenna gets every
 // command on some channels at a certain power, and none on the others. Which ones depends on
@@ -84,9 +98,22 @@ static char* wait_for_module(UHFWorker* uhf_worker) {
     return NULL;
 }
 
+// Give the module the power and region it had last time. They are sent even if it seems to
+// have them, because asking for the current ones may have failed.
+static void apply_settings(UHFWorker* uhf_worker) {
+    M100Module* module = uhf_worker->module;
+    const UHFSettings* settings = &uhf_worker->settings;
+    bool region_done = !settings->region, power_done = !settings->power;
+    for(size_t i = 0; i < UHF_WORKER_POWER_TRIES; i++) {
+        if(!region_done) region_done = m100_set_working_region(module, settings->region);
+        if(!power_done) power_done = m100_set_transmitting_power(module, settings->power);
+    }
+}
+
 // yrm100 module commands
 UHFWorkerEvent verify_module_connected(UHFWorker* uhf_worker) {
     M100Module* module = uhf_worker->module;
+    const UHFSettings* settings = &uhf_worker->settings;
     char* hw_version = wait_for_module(uhf_worker);
     char* sw_version = NULL;
     char* manufacturer = NULL;
@@ -102,10 +129,12 @@ UHFWorkerEvent verify_module_connected(UHFWorker* uhf_worker) {
         ;
     for(size_t i = 0; i < UHF_WORKER_POWER_TRIES && !m100_get_working_region(module); i++)
         ;
+    apply_settings(uhf_worker);
     // left over if the app was cut off in the middle of a read
     m100_set_query_q(module, M100_QUERY_Q_INVENTORY);
     // the worker goes back to this power whenever it is done
     uhf_worker->power = module->transmitting_power ? module->transmitting_power :
+                        settings->power            ? settings->power :
                                                      DEFAULT_TRANSMITTING_POWER;
     return UHFWorkerEventSuccess;
 }
@@ -285,6 +314,7 @@ static bool read_bank_step(UHFWorker* uhf_worker, UHFTag* uhf_tag, UHFTagListRea
     bool answered = status == M100SuccessResponse || tag_refused(status);
     if(answered) {
         read->fails = 0;
+        read->backoff = 0;
         keep_link(uhf_worker);
         read->link = uhf_worker->link;
         if(status == M100SuccessResponse) {
@@ -298,6 +328,11 @@ static bool read_bank_step(UHFWorker* uhf_worker, UHFTag* uhf_tag, UHFTagListRea
         read->fails++;
         next_link(uhf_worker);
         read->link = uhf_worker->link;
+        if(read->fails % UHF_WORKER_BANKS_VISIT_TRIES == 0) {
+            if(read->backoff < UHF_WORKER_BANKS_BACKOFF_MAX) read->backoff++;
+            read->retry_at =
+                furi_get_tick() + furi_ms_to_ticks(UHF_WORKER_BANKS_BACKOFF_MS << read->backoff);
+        }
         if(read->fails >= UHF_WORKER_BANKS_MAX_FAILS) {
             read->high = length - 1;
             read->unsure = true;
@@ -330,8 +365,9 @@ static bool select_tag(UHFWorker* uhf_worker, UHFTag* uhf_tag) {
 }
 
 // Select the tag already identified in uhf_tag, then read its other banks. A locked bank
-// stays empty.
-static UHFWorkerEvent read_selected_banks(UHFWorker* uhf_worker, UHFTag* uhf_tag) {
+// stays empty. all_read tells whether that was everything, as opposed to what got through
+// on a weak signal.
+static UHFWorkerEvent read_selected_banks(UHFWorker* uhf_worker, UHFTag* uhf_tag, bool* all_read) {
     if(!begin_access(uhf_worker) || !select_tag(uhf_worker, uhf_tag)) {
         return UHFWorkerEventAborted;
     }
@@ -339,6 +375,7 @@ static UHFWorkerEvent read_selected_banks(UHFWorker* uhf_worker, UHFTag* uhf_tag
     while(read.banks_done < UHF_TAG_LIST_BANKS && !uhf_worker_stopping(uhf_worker)) {
         read_bank_step(uhf_worker, uhf_tag, &read);
     }
+    *all_read = !read.incomplete;
     uhf_tag->user_unread = read.incomplete;
     return read.banks_done < UHF_TAG_LIST_BANKS ? UHFWorkerEventAborted : UHFWorkerEventSuccess;
 }
@@ -347,14 +384,84 @@ static UHFWorkerEvent read_target_card(UHFWorker* uhf_worker) {
     UHFTag* uhf_tag = uhf_tag_alloc();
     uhf_tag_set_epc_id(uhf_tag, &uhf_worker->target);
     uhf_tag_wrapper_set_tag(uhf_worker->uhf_tag_wrapper, uhf_tag);
-    return read_selected_banks(uhf_worker, uhf_tag);
+    // only once, so that Retry really reads the tag again
+    bool from_list = uhf_worker->target_from_list;
+    uhf_worker->target_from_list = false;
+    if(from_list &&
+       uhf_tag_list_find_read_tag(uhf_worker->tag_list, &uhf_worker->target, uhf_tag)) {
+        return UHFWorkerEventSuccess;
+    }
+    bool all_read;
+    UHFWorkerEvent event = read_selected_banks(uhf_worker, uhf_tag, &all_read);
+    // no need for the multi-read to do it all over
+    if(event == UHFWorkerEventSuccess && all_read) {
+        uhf_tag_list_set_read_tag(uhf_worker->tag_list, uhf_tag);
+    }
+    return event;
+}
+
+// Read other banks of listed tags for a short while. The inventory must be stopped.
+static void read_banks_window(UHFWorker* uhf_worker) {
+    UHFTagList* list = uhf_worker->tag_list;
+    UHFTag* uhf_tag = uhf_tag_alloc();
+    UHFTagListEntry entry;
+    size_t selected = UHF_TAG_LIST_MAX;
+    size_t index;
+    uint32_t start = furi_get_tick();
+    begin_access(uhf_worker);
+    while(!uhf_worker_stopping(uhf_worker) &&
+          furi_get_tick() - start < furi_ms_to_ticks(UHF_WORKER_BANKS_WINDOW_MS) &&
+          uhf_tag_list_next_to_read(list, &index)) {
+        if(index != selected) {
+            uhf_tag_list_get_tag(list, index, uhf_tag);
+            if(m100_set_select(uhf_worker->module, uhf_tag) != M100SuccessResponse) break;
+            selected = index;
+        }
+        uhf_tag_list_get(list, index, &entry);
+        bool answered = read_bank_step(uhf_worker, uhf_tag, &entry.read);
+        if(entry.read.banks_done >= UHF_TAG_LIST_BANKS && entry.read.incomplete) {
+            // The signal was too weak for all of it. Tags move, so go on trying, at the
+            // pace that the backoff has reached.
+            entry.read = (UHFTagListReadState){
+                .link = entry.read.link,
+                .backoff = entry.read.backoff,
+                .retry_at = entry.read.retry_at,
+            };
+        }
+        uhf_tag_list_set_banks(list, index, uhf_tag, &entry.read, answered);
+    }
+    end_access(uhf_worker);
+    uhf_tag_free(uhf_tag);
+}
+
+// Whether to pause the inventory now. The ticks are when the last new tag was found
+// and when the inventory was last (re)started.
+static bool should_read_banks(UHFWorker* uhf_worker, uint32_t last_new, uint32_t scan_start) {
+    if(!uhf_worker->settings.read_banks) return false;
+    uint32_t now = furi_get_tick();
+    size_t count = uhf_tag_list_get_count(uhf_worker->tag_list);
+    size_t scan_ms = UHF_WORKER_BANKS_SCAN_MS + UHF_WORKER_BANKS_SCAN_TAG_MS * count;
+    scan_ms = MIN(scan_ms, (size_t)UHF_WORKER_BANKS_SCAN_MAX_MS);
+    if(now - scan_start < furi_ms_to_ticks(scan_ms)) return false;
+    if(now - last_new < furi_ms_to_ticks(UHF_WORKER_BANKS_QUIET_MS) && count < UHF_TAG_LIST_MAX) {
+        return false;
+    }
+    size_t index;
+    return uhf_tag_list_next_to_read(uhf_worker->tag_list, &index);
 }
 
 // Continuous polling until stopped; each new EPC is added to the tag list.
+// While no new tags turn up, the other banks of the listed ones are read.
 static UHFWorkerEvent inventory(UHFWorker* uhf_worker) {
     M100Module* module = uhf_worker->module;
+    uint32_t last_new = furi_get_tick();
+    uint32_t scan_start = last_new;
     UHFLink link = uhf_worker->link;
     for(size_t visits = 0; !uhf_worker_stopping(uhf_worker); visits++) {
+        if(should_read_banks(uhf_worker, last_new, scan_start)) {
+            read_banks_window(uhf_worker);
+            scan_start = furi_get_tick();
+        }
         // Tags close by are heard more often below full power, those far away only at that
         link.power_step = visits % 2 ? 2 + visits / 2 % 2 : 0;
         link.channel = far_channel(uhf_worker, link.channel);
@@ -373,8 +480,8 @@ static UHFWorkerEvent inventory(UHFWorker* uhf_worker) {
                 m100_multi_poll_next(module, &epc, &rssi, UHF_WORKER_INVENTORY_FRAME_MS);
             now = furi_get_tick();
             if(status != M100SuccessResponse) continue;
-            if(uhf_tag_list_add(uhf_worker->tag_list, &epc, rssi) == UHFTagListAdded) {
-                stay_from = now;
+            if(uhf_tag_list_add(uhf_worker->tag_list, &epc, rssi, &link) == UHFTagListAdded) {
+                last_new = stay_from = now;
                 uhf_worker->callback(UHFWorkerEventCardDetected, uhf_worker->ctx);
             }
         }
@@ -780,7 +887,8 @@ UHFWorkerEvent read_single_card(UHFWorker* uhf_worker) {
         return event;
     }
     uhf_tag_wrapper_set_tag(uhf_worker->uhf_tag_wrapper, uhf_tag);
-    return read_selected_banks(uhf_worker, uhf_tag);
+    bool all_read;
+    return read_selected_banks(uhf_worker, uhf_tag, &all_read);
 }
 
 UHFWorkerEvent write_single_card(UHFWorker* uhf_worker) {
@@ -804,6 +912,9 @@ UHFWorkerEvent write_single_card(UHFWorker* uhf_worker) {
                 !uhf_worker->refused            ? UHFWorkerEventSuccess :
                                                   UHFWorkerEventFail;
         uhf_tag_free(data);
+        // a multi-read may still have the old data
+        uhf_tag_list_set_unread(uhf_worker->tag_list, &des->epc);
+        uhf_tag_list_set_unread(uhf_worker->tag_list, &from->epc);
     }
     if(des) uhf_tag_free(des);
     return event;
@@ -858,8 +969,9 @@ void uhf_worker_change_state(UHFWorker* worker, UHFWorkerState state) {
     worker->state = state;
 }
 
-void uhf_worker_set_target(UHFWorker* worker, const UHFEpc* epc) {
+void uhf_worker_set_target(UHFWorker* worker, const UHFEpc* epc, bool from_list) {
     worker->target = *epc;
+    worker->target_from_list = from_list;
 }
 
 void uhf_worker_start(

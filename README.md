@@ -51,6 +51,8 @@ This repository contains a UHF RFID application developed for FlipperZero, a ver
 - Extras
   - [x] Read multiple tags at once
   - [x] View multiple on a list view
+  - [x] Save all found tags to a folder
+  - [x] Read all banks of the found tags in the background (optional)
 
 ## Requirements
 
@@ -93,15 +95,15 @@ With a full firmware checkout, you can instead clone this repository into its `a
 tests/run.sh
 ```
 
-runs the reader and writer code on your computer against a simulated module and simulated tags, with the error codes and timing measured on a real one. It only needs a C compiler. The screens and the SD card code are not covered.
+runs the reader, writer and SD card code on your computer against a simulated module and simulated tags, with the error codes and timing measured on a real one. It only needs a C compiler. The screens are not covered.
 
 ## Usage
 
 1. Connect the UHF module to the Flipper's GPIO (5V, GND, TX, RX) and open **Apps → GPIO → [YRM100] UHF RFID**. The app turns on the 5V pin and shows the module info.
 2. **Read Tag** reads the closest tag: EPC, TID, User and, if not locked, the RFU bank (kill and access passwords). The result screen shows the chip type when it can be identified from the TID. **Save** stores it; **More → Info** shows every bank.
-3. **Read Multiple** lists every tag in range with how often each was seen; pick one to read it in full.
+3. **Read Multiple** lists every tag in range with its signal strength; pick one to read it in full. **Save All** (Right) stores all the tags found so far in a new folder named by date and time, or as a single file if there is only one. Tags that were saved since the app was opened are not saved again: if one was read further this time, its file is completed. While no new tags turn up, the TID, User and RFU banks of the listed tags are read in the background (a check marks finished tags); finding new tags always comes first. Save All writes whatever has been read by then. To scan for EPCs only, set **Settings → Multi Read** to **EPC**.
 4. **Saved** opens a stored tag to view, write onto another tag, or delete.
-5. **Settings** sets baud rate, RF power, region, frequency hopping, and which banks a write copies (all but the TID by default). Close to the antenna, a tag answers on some radio channels and powers and not on others, so with **Freq Hopping** on the app looks for a good one and hops from there. With it off, the channel stays and only the power changes.
+5. **Settings** sets baud rate, RF power, region, frequency hopping, whether **Read Multiple** also reads the other banks, and which banks a write copies (all but the TID by default). Power, region and the **Read Multiple** choice are remembered. Close to the antenna, a tag answers on some radio channels and powers and not on others, so with **Freq Hopping** on the app looks for a good one and hops from there. With it off, the channel stays and only the power changes.
 
 ## Contributions
 

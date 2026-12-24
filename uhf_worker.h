@@ -51,6 +51,8 @@ typedef struct UHFWorker {
     UHFNearTag near[UHF_WORKER_NEAR_TAGS_MAX]; // the one being written comes first
     size_t near_count;
     UHFEpc target;
+    bool target_from_list; // use the banks a multi-read already got, if it got them all
+    UHFSettings settings;
     uint16_t power; // transmit power that the user set, in dBm
     UHFLink link; // what it uses for talking to a tag, see next_link
     uint32_t link_since; // when it went to that channel
@@ -73,7 +75,9 @@ typedef struct UHFWorker {
 int32_t uhf_worker_task(void* ctx);
 UHFWorker* uhf_worker_alloc();
 void uhf_worker_change_state(UHFWorker* worker, UHFWorkerState state);
-void uhf_worker_set_target(UHFWorker* worker, const UHFEpc* epc);
+/** Set the tag to read. With from_list, the next read is instant if a multi-read already
+ *  read all of it. */
+void uhf_worker_set_target(UHFWorker* worker, const UHFEpc* epc, bool from_list);
 void uhf_worker_start(
     UHFWorker* uhf_worker,
     UHFWorkerState state,

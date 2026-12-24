@@ -522,6 +522,7 @@ SimTag* sim_add_tag(const char* epc, const char* tid, const char* user, const ch
 UHFWorker* sim_worker(void) {
     UHFWorker* worker = uhf_worker_alloc();
     worker->uhf_tag_wrapper = uhf_tag_wrapper_alloc();
+    worker->settings.read_banks = true;
     return worker;
 }
 
