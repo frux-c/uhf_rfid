@@ -14,6 +14,10 @@ typedef struct {
 /** Decode the chip from the tag's TID. Returns false if the TID is not an E2 class TID. */
 bool uhf_tag_get_chip(UHFTag* uhf_tag, UHFTagChip* chip);
 
+/** Name of a mask designer or of one of its chips, or NULL if it isn't in the table. */
+const char* uhf_tag_chip_vendor(uint16_t mdid);
+const char* uhf_tag_chip_model(uint16_t mdid, uint16_t tmn);
+
 /**
  * Short name for the chip, for titles: the model if known, else the vendor,
  * else NULL.
