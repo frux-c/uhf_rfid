@@ -43,6 +43,7 @@ enum UHFCustomEvent {
     UHFCustomEventViewExit,
     UHFCustomEventWorkerExit,
     UHFCustomEventWorkerFail,
+    UHFCustomEventWorkerManyTags,
     UHFCustomEventTextInputDone,
     UHFCustomEventTagListChanged,
 };
@@ -105,6 +106,16 @@ void uhf_blink_start(UHFApp* uhf);
 
 void uhf_blink_stop(UHFApp* uhf);
 
+/** Show a message with a dolphin on the right, and wait for a button. Next to it is room for
+ *  about 12 characters a line. Without a text (NULL), the header can have two lines.
+ *  Returns whether action was chosen (NULL for only a Back button). */
+bool uhf_show_message(
+    UHFApp* uhf,
+    const Icon* icon,
+    const char* header,
+    const char* text,
+    const char* action);
+
 void uhf_show_loading_popup(void* context, bool show);
 
 /** Check if memory is set to pattern
@@ -126,6 +137,9 @@ char* convertToHexString(uint8_t* array, size_t length);
 #define UHF_HEX_BYTES_PER_LINE 8
 #define UHF_HEX_SCROLL_X       2
 #define UHF_HEX_SCROLL_WIDTH   118
+
+/** Append the banks in a WriteMask, like "EPC + User", with a line break after per_line. */
+void uhf_format_banks(FuriString* out, uint8_t banks, size_t per_line);
 
 /** Append data as monospace hex lines grouped by 16-bit word, for a text scroll element. */
 void uhf_format_hex_words(FuriString* out, const uint8_t* data, size_t size);

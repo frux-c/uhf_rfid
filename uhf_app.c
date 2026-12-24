@@ -35,12 +35,23 @@ void uhf_format_hex_words(FuriString* out, const uint8_t* data, size_t size) {
     }
 }
 
+void uhf_format_banks(FuriString* out, uint8_t banks, size_t per_line) {
+    const struct {
+        WriteMask mask;
+        const char* name;
+    } names[] = {{WRITE_EPC, "EPC"}, {WRITE_TID, "TID"}, {WRITE_USER, "User"}, {WRITE_RFU, "RFU"}};
+    size_t count = 0;
+    for(size_t i = 0; i < COUNT_OF(names); i++) {
+        if(!(banks & names[i].mask)) continue;
+        if(count) furi_string_cat_str(out, count % per_line ? " + " : "\n+ ");
+        furi_string_cat_str(out, names[i].name);
+        count++;
+    }
+}
+
 void uhf_format_pc_crc(FuriString* out, UHFTag* uhf_tag) {
     furi_string_cat_printf(
-        out,
-        "PC %04X  CRC %04X",
-        uhf_tag_get_epc_pc(uhf_tag),
-        uhf_tag_get_epc_crc(uhf_tag));
+        out, "PC %04X  CRC %04X", uhf_tag_get_epc_pc(uhf_tag), uhf_tag_get_epc_crc(uhf_tag));
 }
 
 bool uhf_custom_event_callback(void* ctx, uint32_t event) {
@@ -200,6 +211,32 @@ void uhf_blink_start(UHFApp* uhf_app) {
 
 void uhf_blink_stop(UHFApp* uhf_app) {
     notification_message(uhf_app->notifications, &uhf_sequence_blink_stop);
+}
+
+bool uhf_show_message(
+    UHFApp* uhf_app,
+    const Icon* icon,
+    const char* header,
+    const char* text,
+    const char* action) {
+    DialogMessage* message = dialog_message_alloc();
+    if(text) {
+        dialog_message_set_header(message, header, 3, 3, AlignLeft, AlignTop);
+        uint8_t y = strchr(header, '\n') ? 29 : 18; // below the header
+        dialog_message_set_text(message, text, 3, y, AlignLeft, AlignTop);
+    } else {
+        dialog_message_set_header(message, header, 6, 28, AlignLeft, AlignCenter);
+    }
+    // in the corner, or above the button if there is one
+    uint8_t bottom = action ? 52 : 64;
+    uint8_t height = icon_get_height(icon);
+    dialog_message_set_icon(
+        message, icon, 128 - icon_get_width(icon), bottom > height ? bottom - height : 0);
+    dialog_message_set_buttons(message, "Back", NULL, action);
+    bool confirmed = dialog_message_show(uhf_app->uhf_device->dialogs, message) ==
+                     DialogMessageButtonRight;
+    dialog_message_free(message);
+    return confirmed;
 }
 
 void uhf_show_loading_popup(void* ctx, bool show) {

@@ -83,9 +83,14 @@ static void uhf_settings_set_module_baudrate(VariableItem* item) {
 }
 
 static void uhf_settings_set_module_power(VariableItem* item) {
-    M100Module* module = variable_item_get_context(item);
+    UHFApp* uhf_app = variable_item_get_context(item);
+    M100Module* module = uhf_app->worker->module;
     uint8_t index = variable_item_get_current_value_index(item);
-    if(index < POWER_DBM_COUNT) m100_set_transmitting_power(module, POWER_DBM[index]);
+    if(index < POWER_DBM_COUNT && m100_set_transmitting_power(module, POWER_DBM[index])) {
+        uhf_app->worker->power = POWER_DBM[index];
+    } else {
+        m100_get_transmitting_power(module);
+    }
     uhf_settings_show_power(item, module);
 }
 
@@ -105,19 +110,15 @@ static void uhf_settings_set_module_hopping(VariableItem* item) {
 static void uhf_settings_set_write_mask(VariableItem* item) {
     UHFApp* uhf_app = variable_item_get_context(item);
     M100Module* module = uhf_app->worker->module;
-    for(size_t i = 0; i < COUNT_OF(uhf_settings_write_items); i++) {
-        if(variable_item_list_get(uhf_app->variable_item_list, UHFSettingsItemWriteFirst + i) !=
-           item)
-            continue;
-        uint8_t index = variable_item_get_current_value_index(item);
-        if(index) {
-            m100_enable_write_mask(module, uhf_settings_write_items[i].mask);
-        } else {
-            m100_disable_write_mask(module, uhf_settings_write_items[i].mask);
-        }
-        variable_item_set_current_value_text(item, yes_no[index]);
-        break;
+    uint8_t row = variable_item_list_get_selected_item_index(uhf_app->variable_item_list);
+    WriteMask mask = uhf_settings_write_items[row - UHFSettingsItemWriteFirst].mask;
+    uint8_t index = variable_item_get_current_value_index(item);
+    if(index) {
+        m100_enable_write_mask(module, mask);
+    } else {
+        m100_disable_write_mask(module, mask);
     }
+    variable_item_set_current_value_text(item, yes_no[index]);
 }
 
 void uhf_scene_settings_on_enter(void* ctx) {
@@ -135,7 +136,7 @@ void uhf_scene_settings_on_enter(void* ctx) {
     uhf_settings_show_baudrate(item, uhf_module);
 
     item = variable_item_list_add(
-        variable_item_list, "Power", POWER_DBM_COUNT, uhf_settings_set_module_power, uhf_module);
+        variable_item_list, "Power", POWER_DBM_COUNT, uhf_settings_set_module_power, uhf_app);
     uhf_settings_show_power(item, uhf_module);
 
     item = variable_item_list_add(

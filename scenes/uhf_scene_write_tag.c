@@ -7,7 +7,32 @@ void uhf_write_tag_worker_callback(UHFWorkerEvent event, void* ctx) {
         view_dispatcher_send_custom_event(uhf_app->view_dispatcher, UHFCustomEventWorkerExit);
     } else if(event == UHFWorkerEventFail) {
         view_dispatcher_send_custom_event(uhf_app->view_dispatcher, UHFCustomEventWorkerFail);
+    } else if(event == UHFWorkerEventManyTags) {
+        view_dispatcher_send_custom_event(uhf_app->view_dispatcher, UHFCustomEventWorkerManyTags);
     }
+}
+
+// Says which banks the tag didn't take, and why
+static bool uhf_scene_write_tag_show_refused(
+    UHFApp* uhf_app,
+    const Icon* icon,
+    const char* header,
+    const char* action) {
+    const UHFWorker* worker = uhf_app->worker;
+    const char* reason = !worker->too_big                   ? "Locked:\n" :
+                         worker->too_big == worker->refused ? "Too big:\n" :
+                                                              "Locked or too big:\n";
+    FuriString* text = furi_string_alloc_set(reason);
+    uhf_format_banks(text, worker->refused, 2);
+    bool confirmed = uhf_show_message(uhf_app, icon, header, furi_string_get_cstr(text), action);
+    furi_string_free(text);
+    return confirmed;
+}
+
+static void uhf_scene_write_tag_start(UHFApp* uhf_app) {
+    uhf_worker_start(
+        uhf_app->worker, UHFWorkerStateWriteSingle, uhf_write_tag_worker_callback, uhf_app);
+    uhf_blink_start(uhf_app);
 }
 
 void uhf_scene_write_tag_on_enter(void* ctx) {
@@ -21,25 +46,49 @@ void uhf_scene_write_tag_on_enter(void* ctx) {
 
     // Start worker
     view_dispatcher_switch_to_view(uhf_app->view_dispatcher, UHFViewPopup);
-    uhf_worker_start(
-        uhf_app->worker, UHFWorkerStateWriteSingle, uhf_write_tag_worker_callback, uhf_app);
-
-    uhf_blink_start(uhf_app);
+    uhf_scene_write_tag_start(uhf_app);
 }
 
 bool uhf_scene_write_tag_on_event(void* ctx, SceneManagerEvent event) {
     UHFApp* uhf_app = ctx;
     bool consumed = false;
     if(event.type != SceneManagerEventTypeCustom) return false;
+    if(event.event == UHFCustomEventWorkerFail && uhf_app->worker->refused == WRITE_TID &&
+       uhf_app->worker->written) {
+        // most tags keep their TID, so this is as good as it gets
+        notification_message(uhf_app->notifications, &sequence_semi_success);
+        uhf_show_message(
+            uhf_app, &I_DolphinWait_59x54, "TID Is Locked", "The rest was\nwritten", NULL);
+        return scene_manager_previous_scene(uhf_app->scene_manager);
+    }
     if(event.event == UHFCustomEventWorkerExit) {
         // Notify here, not in the success scene, so returning to it stays quiet
         dolphin_deed(DolphinDeedNfcReadSuccess);
         notification_message(uhf_app->notifications, &sequence_success);
         scene_manager_next_scene(uhf_app->scene_manager, UHFSceneWriteTagSuccess);
         consumed = true;
-    } else if(event.event == UHFCustomEventWorkerFail) {
+    } else if(event.event == UHFCustomEventWorkerFail || event.event == UHFCustomEventWorkerManyTags) {
+        bool many = event.event == UHFCustomEventWorkerManyTags;
+        uhf_blink_stop(uhf_app);
         notification_message(uhf_app->notifications, &sequence_error);
-        consumed = scene_manager_previous_scene(uhf_app->scene_manager);
+        bool retry = many ? uhf_show_message(
+                                uhf_app,
+                                &I_WarningDolphinFlip_45x42,
+                                "Several Tags",
+                                "Move the\nothers away",
+                                "Retry") :
+                            uhf_scene_write_tag_show_refused(
+                                uhf_app,
+                                &I_DolphinCry_49x54,
+                                uhf_app->worker->written ? "Partly Written" : "Write Failed",
+                                "Retry");
+        if(retry) {
+            uhf_worker_stop(uhf_app->worker);
+            uhf_scene_write_tag_start(uhf_app);
+            consumed = true;
+        } else {
+            consumed = scene_manager_previous_scene(uhf_app->scene_manager);
+        }
     }
     return consumed;
 }
