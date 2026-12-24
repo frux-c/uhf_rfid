@@ -97,6 +97,10 @@ void uhf_tag_set_user_size(UHFTag* uhf_tag, size_t size) {
 
 // getters
 
+UHFBank* uhf_tag_get_bank(UHFTag* uhf_tag, BankType bank) {
+    return bank == TIDBank ? &uhf_tag->tid : bank == UserBank ? &uhf_tag->user : &uhf_tag->rfu;
+}
+
 const UHFEpc* uhf_tag_get_epc_id(UHFTag* uhf_tag) {
     return &uhf_tag->epc;
 }
