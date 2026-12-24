@@ -19,6 +19,13 @@ static void uhf_editor_update_header(UHFTag* tag) {
     tag->epc.crc = crc16_genibus(data, 2 + tag->epc.size);
 }
 
+void uhf_editor_make_blank(UHFTag* tag) {
+    uhf_tag_reset(tag);
+    tag->epc.size = 2 * UHF_EDITOR_ID_WORDS;
+    tag->edited = WRITE_EPC;
+    uhf_editor_update_header(tag);
+}
+
 static void uhf_editor_clear_rest(uint8_t* data, size_t size, size_t capacity) {
     memset(data + size, 0, capacity - size);
 }

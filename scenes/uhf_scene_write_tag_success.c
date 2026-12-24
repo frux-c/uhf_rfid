@@ -23,6 +23,7 @@ void uhf_scene_write_tag_success_on_enter(void* ctx) {
     UHFTag* uhf_tag = uhf_app->worker->uhf_tag_wrapper->uhf_tag;
     Widget* widget = uhf_app->widget;
     FuriString* temp_str = furi_string_alloc();
+    uhf_app->new_tag_unsaved = false;
 
     widget_add_string_element(widget, 2, 1, AlignLeft, AlignTop, FontPrimary, "Write Success");
     const uint8_t written = uhf_app->worker->written;

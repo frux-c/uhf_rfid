@@ -9,6 +9,7 @@ void uhf_scene_save_success_popup_callback(void* context) {
 void uhf_scene_save_success_on_enter(void* context) {
     UHFApp* uhf_app = context;
     dolphin_deed(DolphinDeedNfcSave);
+    uhf_app->new_tag_unsaved = false;
 
     // Setup view
     Popup* popup = uhf_app->popup;

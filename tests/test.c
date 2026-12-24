@@ -1112,6 +1112,18 @@ static void test_editor(void) {
     CHECK(HAS_RFU(&editor.tag, "0000 0000 0000 0009"));
 }
 
+static void test_editor_blank(void) {
+    UHFTag tag;
+    UHFEditor editor;
+    memset(&tag, 0xFF, sizeof(tag));
+    uhf_editor_make_blank(&tag);
+    CHECK(HAS_EPC(&tag, "0000 0000 0000 0000 0000 0000"));
+    CHECK(uhf_tag_get_epc_pc(&tag) == 0x3000 && uhf_tag_get_epc_crc(&tag) == 0x0DAD);
+    CHECK(!tag.tid.size && !tag.user.size && !tag.rfu.size);
+    uhf_editor_begin(&editor, &tag);
+    CHECK(!uhf_editor_get_changes(&editor, &tag));
+}
+
 // Opening an empty bank gives it a usual length, and leaving without typing takes it back
 static void test_editor_empty_bank(void) {
     static const struct {
@@ -1464,6 +1476,7 @@ int main(void) {
         TEST(editor),
         TEST(editor_fields),
         TEST(editor_empty_bank),
+        TEST(editor_blank),
         TEST(editor_tid),
         TEST(tid_standard),
         TEST(chips),

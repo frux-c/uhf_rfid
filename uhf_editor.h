@@ -30,6 +30,9 @@ typedef struct {
     bool filled; // the bank of target was empty until the keyboard was opened for it
 } UHFEditor;
 
+/** Turn the tag into a blank one to fill in: a 96-bit EPC of zeros and nothing else. */
+void uhf_editor_make_blank(UHFTag* tag);
+
 /** Start editing a copy of the tag. */
 void uhf_editor_begin(UHFEditor* editor, const UHFTag* tag);
 

@@ -1,7 +1,7 @@
 #include "../uhf_app_i.h"
 
 /*
- *  Edit a tag
+ *  Edit a tag, or make a new one
  *  EPC            ..F5E7    OK edits a value
  *  EPC Length   < 12 B >    Left/Right sets a length
  *  TID Chip      UCODE 9    takes the TID apart into the fields of the standard
@@ -35,6 +35,11 @@ static void uhf_scene_edit_enter_callback(void* ctx, uint32_t index) {
 
 static bool uhf_scene_edit_is_file(UHFApp* uhf_app) {
     return scene_manager_has_previous_scene(uhf_app->scene_manager, UHFSceneSavedMenu);
+}
+
+static bool uhf_scene_edit_is_new(UHFApp* uhf_app) {
+    return !uhf_scene_edit_is_file(uhf_app) &&
+           !scene_manager_has_previous_scene(uhf_app->scene_manager, UHFSceneReadTagSuccess);
 }
 
 static uint8_t uhf_scene_edit_get_changes(UHFApp* uhf_app) {
@@ -175,12 +180,13 @@ void uhf_scene_edit_on_enter(void* ctx) {
     view_dispatcher_switch_to_view(uhf_app->view_dispatcher, UHFViewVariableItemList);
 }
 
-// Keep the edits: in the file, or in the tag that was read
+// Keep the edits: in the file, or in the tag that was read or made
 static bool uhf_scene_edit_done(UHFApp* uhf_app) {
     UHFTag* tag = &uhf_app->editor.tag;
     bool is_file = uhf_scene_edit_is_file(uhf_app);
+    bool is_new = uhf_scene_edit_is_new(uhf_app);
     uint8_t changes = uhf_scene_edit_get_changes(uhf_app);
-    if(!changes) return scene_manager_previous_scene(uhf_app->scene_manager);
+    if(!is_new && !changes) return scene_manager_previous_scene(uhf_app->scene_manager);
     // stay here if the file can't be written; the error was shown already
     if(is_file && !uhf_device_update_file(uhf_app->uhf_device, tag)) return true;
 
@@ -195,20 +201,32 @@ static bool uhf_scene_edit_done(UHFApp* uhf_app) {
     }
     // show the edited tag, from where it can be saved or written
     notification_message(uhf_app->notifications, &sequence_success);
+    if(is_new) {
+        if(changes) uhf_app->new_tag_unsaved = true;
+        if(!scene_manager_search_and_switch_to_previous_scene(
+               uhf_app->scene_manager, UHFSceneTagMenu)) {
+            scene_manager_next_scene(uhf_app->scene_manager, UHFSceneTagMenu);
+        }
+        return true;
+    }
     return scene_manager_search_and_switch_to_previous_scene(
         uhf_app->scene_manager, UHFSceneReadTagSuccess);
 }
 
 static bool uhf_scene_edit_back(UHFApp* uhf_app) {
-    if(!uhf_scene_edit_get_changes(uhf_app)) return false;
+    bool unsaved = uhf_scene_edit_is_new(uhf_app) && uhf_app->new_tag_unsaved;
+    if(!uhf_scene_edit_get_changes(uhf_app) && !unsaved) return false;
     DialogMessageButton button = uhf_ask(uhf_app, "Keep\nEdits?", "Discard", "Keep");
     if(button == DialogMessageButtonRight) return uhf_scene_edit_done(uhf_app);
     if(button != DialogMessageButtonLeft) return true; // Back again: go on editing
+    // Back can lead to the editor that a new tag was made with
+    uhf_editor_begin(&uhf_app->editor, uhf_app->uhf_device->uhf_tag_wrapper->uhf_tag);
     return false;
 }
 
 static bool uhf_scene_edit_open_bytes(UHFApp* uhf_app, UHFEditTarget target) {
-    if(target == UHFEditAccessPwd && !uhf_tag_get_kill_pwd(&uhf_app->editor.tag)) {
+    if(target == UHFEditAccessPwd && !uhf_tag_get_kill_pwd(&uhf_app->editor.tag) &&
+       !uhf_scene_edit_is_new(uhf_app)) {
         // they are written together, and a made-up one would replace the tag's
         uhf_show_message(uhf_app, &I_WarningDolphinFlip_45x42, "Set Kill Pwd\nFirst", NULL, NULL);
         return true;

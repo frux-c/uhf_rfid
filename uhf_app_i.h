@@ -107,6 +107,7 @@ struct UHFApp {
     ByteInput* byte_input;
     NumberInput* number_input;
     UHFEditor editor;
+    bool new_tag_unsaved; // a tag that was made here is neither saved nor written yet
     // view setting
     bool device_verified;
     bool view_device_info;
