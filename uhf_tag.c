@@ -136,6 +136,10 @@ size_t uhf_tag_get_rfu_size(UHFTag* uhf_tag) {
     return uhf_tag->rfu.size;
 }
 
+uint32_t uhf_pwd_to_number(const uint8_t* pwd) {
+    return (uint32_t)pwd[0] << 24 | (uint32_t)pwd[1] << 16 | (uint32_t)pwd[2] << 8 | pwd[3];
+}
+
 const uint8_t* uhf_tag_get_kill_pwd(UHFTag* uhf_tag) {
     if(uhf_tag->rfu.size < UHF_RFU_KILL_OFFSET + UHF_PASSWORD_BYTES) return NULL;
     return uhf_tag->rfu.data + UHF_RFU_KILL_OFFSET;

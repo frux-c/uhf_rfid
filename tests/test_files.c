@@ -94,6 +94,38 @@ void test_file_save_and_load(void) {
     free_device(device);
 }
 
+// Whatever goes wrong, the old or the new version of the file is still there
+void test_file_update(void) {
+    for(int broken = 0; broken < 15; broken++) {
+        UHFDevice* device = new_device();
+        UHFTag* tag = uhf_tag_alloc();
+        *tag = make_tag(EPC_1, TID_1, "", "0000 0001");
+        const UHFTag before = *tag;
+        uhf_tag_wrapper_set_tag(device->uhf_tag_wrapper, tag);
+        CHECK(uhf_device_save(device, "tag"));
+        CHECK(load(device, "/data/tag.uhf"));
+        UHFTag after = make_tag(EPC_2, TID_1, "ABCD", "0000 0001");
+        if(broken && broken < 12) shim_storage.writes_left = broken - 1; // the card is full
+        if(broken == 12 || broken == 13) shim_storage.renames_left = broken - 12;
+        if(broken == 14) shim_storage.failing_rename = 2; // the old file is put back
+        bool updated = uhf_device_update_file(device, &after);
+        bool failed = shim_storage.writes_left == 0 || shim_storage.renames_left == 0;
+        shim_storage = (Storage){-1, -1, 0};
+        CHECK(updated == !shim_dialogs.errors);
+        if(broken >= 12) CHECK(!updated);
+        if(!broken) CHECK(updated && !failed);
+        if(broken == 13) {
+            // not even the old file could be put back, but it is not lost
+            CHECK(!updated && exists("/data/tag.uhf.old"));
+            storage_common_rename(&shim_storage, "/data/tag.uhf.old", "/data/tag.uhf");
+        }
+        CHECK(load(device, "/data/tag.uhf"));
+        CHECK(same_data(device->uhf_tag_wrapper->uhf_tag, updated ? &after : &before));
+        CHECK(count_files("/data") == 1);
+        free_device(device);
+    }
+}
+
 void test_file_save_list(void) {
     UHFDevice* device = new_device();
     UHFTagList* list = uhf_tag_list_alloc();
@@ -141,17 +173,20 @@ void test_file_unread_user(void) {
     free_device(device);
 }
 
-// Tags that were saved one by one count, too
+// Tags that were saved one by one count, too, unless the file has edits in it
 void test_file_save_one_then_all(void) {
     UHFDevice* device = new_device();
     UHFTagList* list = uhf_tag_list_alloc();
     list_tag(list, make_tag(EPC_1, TID_1, "1111 2222", ""));
-    UHFTag* tag = uhf_tag_alloc();
-    *tag = make_tag(EPC_1, TID_1, "1111 2222", "");
-    uhf_tag_wrapper_set_tag(device->uhf_tag_wrapper, tag);
-    CHECK(uhf_device_check_list(device, list).new_tags == 1);
-    CHECK(uhf_device_save(device, "read"));
-    CHECK(!uhf_device_check_list(device, list).new_tags);
+    for(int edited = 1; edited >= 0; edited--) {
+        UHFTag* tag = uhf_tag_alloc();
+        *tag = make_tag(EPC_1, TID_1, edited ? "1111" : "1111 2222", "");
+        tag->edited = edited ? WRITE_USER : 0;
+        uhf_tag_wrapper_set_tag(device->uhf_tag_wrapper, tag);
+        CHECK(uhf_device_save(device, edited ? "edited" : "read"));
+        UHFTagListCheck check = uhf_device_check_list(device, list);
+        CHECK(check.new_tags == (uint32_t)edited && !check.completed);
+    }
     uhf_tag_list_free(list);
     free_device(device);
 }

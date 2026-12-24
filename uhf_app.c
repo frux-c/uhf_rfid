@@ -151,6 +151,18 @@ UHFApp* uhf_alloc() {
     view_dispatcher_add_view(
         uhf_app->view_dispatcher, UHFViewWidget, widget_get_view(uhf_app->widget));
 
+    // Byte Input
+    uhf_app->byte_input = byte_input_alloc();
+    view_dispatcher_add_view(
+        uhf_app->view_dispatcher, UHFViewByteInput, byte_input_get_view(uhf_app->byte_input));
+
+    // Number Input
+    uhf_app->number_input = number_input_alloc();
+    view_dispatcher_add_view(
+        uhf_app->view_dispatcher,
+        UHFViewNumberInput,
+        number_input_get_view(uhf_app->number_input));
+
     // Multi-read tag list
     uhf_app->tag_list_view = uhf_tag_list_view_alloc(uhf_app->worker->tag_list);
     view_dispatcher_add_view(
@@ -183,6 +195,14 @@ void uhf_free(UHFApp* uhf_app) {
     // Custom Widget
     view_dispatcher_remove_view(uhf_app->view_dispatcher, UHFViewWidget);
     widget_free(uhf_app->widget);
+
+    // Byte Input
+    view_dispatcher_remove_view(uhf_app->view_dispatcher, UHFViewByteInput);
+    byte_input_free(uhf_app->byte_input);
+
+    // Number Input
+    view_dispatcher_remove_view(uhf_app->view_dispatcher, UHFViewNumberInput);
+    number_input_free(uhf_app->number_input);
 
     // Multi-read tag list (before the worker, which owns the list it shows)
     view_dispatcher_remove_view(uhf_app->view_dispatcher, UHFViewTagList);
@@ -238,6 +258,46 @@ void uhf_blink_start(UHFApp* uhf_app) {
 
 void uhf_blink_stop(UHFApp* uhf_app) {
     notification_message(uhf_app->notifications, &uhf_sequence_blink_stop);
+}
+
+void uhf_add_tag_menu_items(UHFApp* uhf_app, SubmenuItemCallback callback) {
+    Submenu* submenu = uhf_app->submenu;
+    submenu_add_item(submenu, "Edit", UHFTagMenuEdit, callback, uhf_app);
+}
+
+bool uhf_open_tag_menu_item(UHFApp* uhf_app, uint32_t item) {
+    SceneManager* scene_manager = uhf_app->scene_manager;
+    if(item == UHFTagMenuEdit) {
+        uhf_editor_begin(&uhf_app->editor, uhf_app->uhf_device->uhf_tag_wrapper->uhf_tag);
+        scene_manager_set_scene_state(scene_manager, UHFSceneEdit, 0);
+        scene_manager_next_scene(scene_manager, UHFSceneEdit);
+        return true;
+    }
+    return false;
+}
+
+static void uhf_ignore_enter_callback(void* ctx, uint32_t index) {
+    UNUSED(ctx);
+    UNUSED(index);
+}
+
+void uhf_reset_variable_item_list(UHFApp* uhf_app) {
+    // the list doesn't accept NULL
+    variable_item_list_set_enter_callback(
+        uhf_app->variable_item_list, uhf_ignore_enter_callback, NULL);
+    variable_item_list_set_selected_item(uhf_app->variable_item_list, 0);
+    variable_item_list_reset(uhf_app->variable_item_list);
+}
+
+DialogMessageButton
+    uhf_ask(UHFApp* uhf_app, const char* question, const char* left, const char* right) {
+    DialogMessage* message = dialog_message_alloc();
+    dialog_message_set_header(message, question, 6, 28, AlignLeft, AlignCenter);
+    dialog_message_set_icon(message, &I_WarningDolphinFlip_45x42, 83, 10);
+    dialog_message_set_buttons(message, left, NULL, right);
+    DialogMessageButton button = dialog_message_show(uhf_app->uhf_device->dialogs, message);
+    dialog_message_free(message);
+    return button;
 }
 
 bool uhf_show_message(

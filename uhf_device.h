@@ -68,6 +68,9 @@ bool uhf_device_save_list(
     uint32_t new_tags,
     const char* name);
 
+/** Replace the last opened file with this tag. */
+bool uhf_device_update_file(UHFDevice* dev, UHFTag* uhf_tag);
+
 bool uhf_file_select(UHFDevice* dev);
 
 bool uhf_device_delete(UHFDevice* dev, bool use_load_path);

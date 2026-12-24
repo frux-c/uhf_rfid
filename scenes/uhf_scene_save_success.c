@@ -29,7 +29,11 @@ bool uhf_scene_save_success_on_event(void* context, SceneManagerEvent event) {
         if(event.event == UHFCustomEventViewExit) {
             // return to wherever Save was chosen from
             const uint32_t targets[] = {
-                UHFSceneTagMenu, UHFSceneReadTagSuccess, UHFSceneReadMultiple, UHFSceneStart};
+                UHFSceneSavedMenu,
+                UHFSceneTagMenu,
+                UHFSceneReadTagSuccess,
+                UHFSceneReadMultiple,
+                UHFSceneStart};
             for(size_t i = 0; i < COUNT_OF(targets); i++) {
                 if(scene_manager_has_previous_scene(uhf_app->scene_manager, targets[i])) {
                     consumed = scene_manager_search_and_switch_to_previous_scene(

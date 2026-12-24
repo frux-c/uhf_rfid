@@ -113,7 +113,10 @@ bool uhf_device_save(UHFDevice* dev, const char* dev_name) {
         "%s/%s%s", STORAGE_APP_DATA_PATH_PREFIX, dev_name, UHF_APP_EXTENSION);
     bool saved =
         uhf_device_write_file(dev, dev->uhf_tag_wrapper->uhf_tag, furi_string_get_cstr(path));
-    if(saved) uhf_device_add_recent(dev, furi_string_get_cstr(path));
+    // a file with edits is not a read of the tag, and must not be completed like one
+    if(saved && !dev->uhf_tag_wrapper->uhf_tag->edited) {
+        uhf_device_add_recent(dev, furi_string_get_cstr(path));
+    }
     furi_string_free(path);
     return saved;
 }
@@ -137,6 +140,11 @@ static bool uhf_device_replace_file(UHFDevice* dev, UHFTag* uhf_tag, const char*
     furi_string_free(new_path);
     furi_string_free(old_path);
     return saved;
+}
+
+bool uhf_device_update_file(UHFDevice* dev, UHFTag* uhf_tag) {
+    furi_assert(dev);
+    return uhf_device_replace_file(dev, uhf_tag, furi_string_get_cstr(dev->load_path));
 }
 
 // Load the RFU bank if the file has one. Returns false only for a malformed bank.

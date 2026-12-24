@@ -621,6 +621,13 @@ static WriteCheck
     return check;
 }
 
+// Whether a write includes this bank: if it is on in the settings, or was edited.
+static bool writes_bank(UHFWorker* uhf_worker, const UHFTag* uhf_tag, WriteMask mask) {
+    if(m100_is_write_mask_enabled(uhf_worker->module, mask)) return true;
+    // Most tags have a locked TID, so trying to write that would mostly end in an error
+    return mask != WRITE_TID && (uhf_tag->edited & mask);
+}
+
 // Read what a bank of the tag holds now. Returns whether that was all of it.
 static bool read_old_bank(UHFWorker* uhf_worker, UHFTag* uhf_tag, BankType bank) {
     size_t index = 0;
@@ -741,7 +748,7 @@ static void copy_bank(
     BankType bank,
     UHFTag* data,
     UHFTag* uhf_tag_des) {
-    if(!m100_is_write_mask_enabled(uhf_worker->module, mask)) return;
+    if(!writes_bank(uhf_worker, data, mask)) return;
     if(bank != EPCBank) {
         UHFBank* new = uhf_tag_get_bank(data, bank);
         const UHFBank* old = uhf_tag_get_bank(uhf_tag_des, bank);

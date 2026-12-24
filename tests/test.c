@@ -2,6 +2,7 @@
 
 #include "sim.h"
 #include "test.h"
+#include "../uhf_editor.h"
 #include "../uhf_tag_chip.h"
 
 // Three real tags
@@ -875,6 +876,33 @@ static void test_write_short_rfu(void) {
     }
 }
 
+// What was edited gets written, also if it is off in the settings, except for the TID. One
+// that can't be changed doesn't keep the rest from being written.
+static void test_write_edited(void) {
+    SimTag* tag = sim_add_tag(EPC_A, TID_A, "0000", "0000 0000 0000 0000");
+    tag->tid_locked = true;
+    UHFWorker* worker = writing_worker(EPC_B);
+    UHFTag* source = worker->uhf_tag_wrapper->uhf_tag;
+    uhf_tag_set_user(source, (const uint8_t[]){0x12, 0x34}, 2);
+    source->edited = WRITE_USER;
+    CHECK(sim_run(worker, UHFWorkerStateWriteSingle, 20000) == UHFWorkerEventSuccess);
+    CHECK(HAS_EPC(&tag->tag, EPC_B) && tag->tag.user.data[0] == 0x12);
+    CHECK(HAS_TID(&tag->tag, TID_A) && HAS_RFU(&tag->tag, "0000 0000 0000 0000"));
+    uhf_tag_set_epc(source, (const uint8_t[]){0xAB, 0xCD}, 2);
+    uhf_tag_set_epc_pc(source, 0x0800);
+    source->edited = WRITE_EPC | WRITE_TID;
+    CHECK(sim_run(worker, UHFWorkerStateWriteSingle, 20000) == UHFWorkerEventSuccess);
+    CHECK(HAS_EPC(&tag->tag, "ABCD") && HAS_TID(&tag->tag, TID_A));
+    source->edited = WRITE_TID | WRITE_RFU;
+    m100_enable_write_mask(worker->module, WRITE_TID);
+    CHECK(sim_run(worker, UHFWorkerStateWriteSingle, 20000) == UHFWorkerEventFail);
+    CHECK(HAS_EPC(&tag->tag, "ABCD") && HAS_RFU(&tag->tag, "0102 0304 0506 0708"));
+    CHECK(HAS_TID(&tag->tag, TID_A) && worker->refused == WRITE_TID);
+    CHECK(worker->written == (WRITE_EPC | WRITE_RFU) && !worker->too_big);
+    check_module_restored(worker, 26);
+    sim_worker_free(worker);
+}
+
 // Opening the tag from the list again must not show what it held before
 static void test_write_updates_list(void) {
     SimTag* tag = sim_add_tag(EPC_A, TID_A, "1111", RFU);
@@ -1022,6 +1050,227 @@ static void test_write_can_be_left(void) {
 }
 
 // Editor
+
+static void test_editor(void) {
+    UHFEditor editor;
+    UHFTag* tag = &sim_add_tag(EPC_A, TID_A, "", RFU)->tag;
+    CHECK(uhf_tag_get_epc_crc(tag) == 0x10A3); // what the real tag reports
+    uhf_editor_begin(&editor, tag);
+    CHECK(!uhf_editor_get_changes(&editor, tag));
+    // turn it into tag C; the PC and CRC follow
+    uhf_editor_set_words(&editor, EPCBank, 3);
+    CHECK(uhf_editor_load_bytes(&editor, UHFEditEpc) == 6);
+    sim_hex(EPC_C, editor.bytes);
+    CHECK(uhf_editor_store_bytes(&editor));
+    CHECK(editor.tag.epc.pc == 0x1800 && editor.tag.epc.crc == 0xA6AD);
+    CHECK(uhf_editor_get_changes(&editor, tag));
+    // longer again: what was cut off is back
+    uhf_editor_set_words(&editor, EPCBank, 6);
+    CHECK(editor.tag.epc.data[11] == 0xE7);
+    // no half passwords, in either direction
+    const uint8_t rfu_words[][3] = {{0, 1, 2}, {2, 3, 4}, {4, 3, 2}, {2, 1, 0}, {0, 5, 5}};
+    for(size_t i = 0; i < COUNT_OF(rfu_words); i++) {
+        uhf_editor_set_words(&editor, RFUBank, rfu_words[i][0]);
+        uhf_editor_set_words(&editor, RFUBank, rfu_words[i][1]);
+        CHECK(uhf_editor_get_words(&editor, RFUBank) == rfu_words[i][2]);
+    }
+    uhf_editor_set_words(&editor, RFUBank, 2);
+    CHECK(uhf_editor_min_words(TIDBank) == 2);
+    // no bank gets longer than allowed, and the PC's length follows
+    uhf_editor_set_words(&editor, EPCBank, 200);
+    CHECK(editor.tag.epc.size == UHF_EPC_MAX_BYTES && editor.tag.epc.pc >> 11 == 31);
+    uhf_editor_set_words(&editor, UserBank, 255);
+    CHECK(editor.tag.user.size == UHF_BANK_MAX_BYTES);
+    uhf_editor_set_words(&editor, EPCBank, 6);
+    uhf_editor_load_bytes(&editor, UHFEditPc);
+    // a PC stays as it was entered, and the EPC gets the length it stands for
+    static const struct {
+        uint16_t pc;
+        size_t size;
+    } pcs[] = {{0x1500, 4}, {0xFFFF, UHF_EPC_MAX_BYTES}, {0x0000, 0}, {0x37FF, 12}};
+    for(size_t i = 0; i < COUNT_OF(pcs); i++) {
+        editor.bytes[0] = pcs[i].pc >> 8;
+        editor.bytes[1] = pcs[i].pc & 0xFF;
+        CHECK(uhf_editor_get_pc_words(&editor) == pcs[i].size / 2);
+        CHECK(uhf_editor_store_bytes(&editor));
+        CHECK(editor.tag.epc.pc == pcs[i].pc && editor.tag.epc.size == pcs[i].size);
+    }
+    CHECK(editor.tag.epc.data[11] == 0xE7); // nothing got lost on the way
+    // or the PC gets the length that the EPC has
+    uhf_editor_set_words(&editor, EPCBank, 5);
+    editor.bytes[0] = 0x15;
+    editor.bytes[1] = 0x00;
+    CHECK(uhf_editor_get_fixed_pc(&editor) == 0x2D00);
+    uhf_editor_fix_pc(&editor);
+    CHECK(uhf_editor_store_bytes(&editor));
+    CHECK(editor.tag.epc.pc == 0x2D00 && editor.tag.epc.size == 10);
+    uhf_editor_set_words(&editor, EPCBank, 6);
+    // an access password needs room in the RFU bank
+    CHECK(uhf_editor_load_bytes(&editor, UHFEditAccessPwd) == 4);
+    editor.bytes[3] = 9;
+    uhf_editor_store_bytes(&editor);
+    CHECK(HAS_RFU(&editor.tag, "0000 0000 0000 0009"));
+}
+
+// Opening an empty bank gives it a usual length, and leaving without typing takes it back
+static void test_editor_empty_bank(void) {
+    static const struct {
+        UHFEditTarget target;
+        uint8_t size;
+        uint8_t change;
+    } banks[] = {
+        {UHFEditTid, 12, WRITE_TID},
+        {UHFEditUser, 8, WRITE_USER},
+        {UHFEditRfu, 8, WRITE_RFU},
+        {UHFEditEpc, 12, WRITE_EPC},
+    };
+    UHFTag tag = {0};
+    for(size_t i = 0; i < COUNT_OF(banks); i++) {
+        UHFEditor editor;
+        uhf_editor_begin(&editor, &tag);
+        uhf_editor_fill_empty(&editor, banks[i].target);
+        CHECK(uhf_editor_load_bytes(&editor, banks[i].target) == banks[i].size);
+        uhf_editor_undo_fill(&editor);
+        CHECK(!uhf_editor_get_changes(&editor, &tag));
+        uhf_editor_fill_empty(&editor, banks[i].target);
+        uhf_editor_load_bytes(&editor, banks[i].target);
+        editor.bytes[0] = 1;
+        CHECK(uhf_editor_store_bytes(&editor));
+        uhf_editor_undo_fill(&editor);
+        CHECK(uhf_editor_get_changes(&editor, &tag) == banks[i].change);
+        // it isn't empty any more, so nothing is taken back now
+        uhf_editor_fill_empty(&editor, banks[i].target);
+        uhf_editor_undo_fill(&editor);
+        CHECK(uhf_editor_load_bytes(&editor, banks[i].target) == banks[i].size);
+        CHECK(editor.bytes[0] == 1);
+    }
+}
+
+// Every field on its own: loads, stores, and counts as a change
+static void test_editor_fields(void) {
+    static const UHFEditTarget targets[] = {
+        UHFEditPc,
+        UHFEditEpc,
+        UHFEditTid,
+        UHFEditUser,
+        UHFEditRfu,
+        UHFEditKillPwd,
+        UHFEditAccessPwd};
+    const UHFTag* tag = &sim_add_tag(EPC_A, TID_A, "1111 2222", "0000 0001 0000 0002")->tag;
+    for(size_t i = 0; i < COUNT_OF(targets); i++) {
+        UHFEditor editor;
+        uhf_editor_begin(&editor, tag);
+        uint8_t size = uhf_editor_load_bytes(&editor, targets[i]);
+        CHECK(size > 0);
+        CHECK(uhf_editor_store_bytes(&editor) && !uhf_editor_get_changes(&editor, tag));
+        editor.bytes[size - 1] ^= 0x55;
+        CHECK(uhf_editor_store_bytes(&editor) && uhf_editor_get_changes(&editor, tag));
+        uint8_t changed = editor.bytes[size - 1];
+        CHECK(uhf_editor_load_bytes(&editor, targets[i]) == size);
+        CHECK(editor.bytes[size - 1] == changed);
+    }
+}
+
+static void test_editor_tid(void) {
+    UHFEditor editor;
+    uhf_editor_begin(&editor, &sim_add_tag(EPC_A, TID_A, "", RFU)->tag);
+    uhf_editor_begin_tid(&editor);
+    CHECK(editor.tid.value[UHFTidMdid] == 0x006 && editor.tid.value[UHFTidTmn] == 0x995);
+    CHECK(uhf_editor_load_bytes(&editor, UHFEditTidSerial) == 6);
+    // looking at it changes nothing, not even one with more than the fields show
+    CHECK(uhf_editor_store_bytes(&editor) && !uhf_editor_store_tid(&editor));
+    CHECK(HAS_TID(&editor.tag, TID_A));
+    uhf_editor_load_bytes(&editor, UHFEditTidSerial);
+    editor.bytes[5] = 0xE8;
+    CHECK(uhf_editor_store_bytes(&editor) && uhf_editor_store_tid(&editor));
+    CHECK(HAS_TID(&editor.tag, "E280 6995 2000 500D 5BE7 F5E8"));
+    editor.target = UHFEditTidNumber;
+    editor.number_field = UHFTidMdid;
+    sim_hex("0200", editor.bytes); // 9 bits at most
+    CHECK(!uhf_editor_store_bytes(&editor));
+    editor.number_field = UHFTidTmn;
+    sim_hex("1000", editor.bytes); // 12 bits at most
+    CHECK(!uhf_editor_store_bytes(&editor));
+    // without a maker there is no valid TID
+    uhf_editor_set_words(&editor, TIDBank, 0);
+    uhf_editor_begin_tid(&editor);
+    CHECK(!uhf_editor_store_tid(&editor) && !uhf_editor_tid_changed(&editor));
+    editor.tid.value[UHFTidTmn] = 1;
+    CHECK(!uhf_editor_store_tid(&editor) && uhf_editor_tid_changed(&editor));
+}
+
+// GS1 TDS 2.2, chapter 16
+static void test_tid_standard(void) {
+    UHFTidSpec spec = {0};
+    uint8_t tid[UHF_TID_MAX_BYTES];
+    spec.value[UHFTidXtid] = 1;
+    spec.value[UHFTidSerialSize] = 1;
+    spec.value[UHFTidHasCommands] = 1;
+    spec.value[UHFTidHasBlocks] = 1;
+    spec.value[UHFTidHasUser] = 1;
+    spec.value[UHFTidMaxEpc] = 6;
+    spec.value[UHFTidWriteSize] = 0xAB;
+    spec.value[UHFTidEraseSize] = 0xCD;
+    spec.value[UHFTidUserSize] = 0x1234;
+    spec.value[UHFTidPermalockSize] = 0x5678;
+    // the header 0011110000000000 is the standard's example. What describes a command has
+    // to be 0 when the commands say that there is none.
+    CHECK(has_bank(
+        tid,
+        uhf_tid_encode(&spec, tid),
+        "E280 0000 3C00 0000 0000 0000 0006 0000 0000 0000 0000 0000 1234"));
+    spec.value[UHFTidCmdPermalock] = 1;
+    spec.value[UHFTidCmdErase] = 1;
+    spec.value[UHFTidCmdWrite] = 1;
+    CHECK(has_bank(
+        tid,
+        uhf_tid_encode(&spec, tid),
+        "E280 0000 3C00 0000 0000 0000 1C06 0000 00CD 0000 00AB 5678 1234"));
+    // each flag at its own place in the header; 0000110000000000 is in the standard too
+    static const struct {
+        UHFTidField flag;
+        const char* tid;
+    } flags[] = {
+        {UHFTidHasCommands, "E280 0000 1000 0000"},
+        {UHFTidHasBlocks, "E280 0000 0800 0000 0000 0000 0000"},
+        {UHFTidHasUser, "E280 0000 0400 0000 0000"},
+        {UHFTidHasLock, "E280 0000 0200 0000"},
+    };
+    for(size_t i = 0; i < COUNT_OF(flags); i++) {
+        spec = (UHFTidSpec){0};
+        spec.value[UHFTidXtid] = 1;
+        spec.value[flags[i].flag] = 1;
+        CHECK(has_bank(tid, uhf_tid_encode(&spec, tid), flags[i].tid));
+    }
+    spec = (UHFTidSpec){0};
+    spec.value[UHFTidXtid] = 1;
+    spec.value[UHFTidHasLock] = 1;
+    spec.value[UHFTidLockEpcPwd] = 1;
+    spec.value[UHFTidLockFilePerma] = 1;
+    CHECK(has_bank(tid, uhf_tid_encode(&spec, tid), "E280 0000 0200 0021"));
+
+    // anything that can be built comes apart into the same fields
+    for(size_t round = 0; round < 20000; round++) {
+        UHFTidSpec decoded;
+        uint8_t again[UHF_TID_MAX_BYTES];
+        for(size_t i = 0; i < UHFTidFieldCount; i++) {
+            spec.value[i] = sim_random((uint32_t)uhf_tid_field_max(i) + 1);
+        }
+        for(size_t i = 0; i < sizeof(spec.serial); i++)
+            spec.serial[i] = sim_random(256);
+        size_t size = uhf_tid_encode(&spec, tid);
+        bool same = size % 2 == 0 && uhf_tid_decode(&decoded, tid, size);
+        for(size_t i = 0; i < UHFTidFieldCount; i++) {
+            if(uhf_tid_field_present(&spec, i)) same &= spec.value[i] == decoded.value[i];
+        }
+        same &= uhf_tid_encode(&decoded, again) == size && !memcmp(tid, again, size);
+        if(!same) {
+            CHECK(!"a TID changed when taken apart");
+            break;
+        }
+        uhf_tid_decode(&decoded, tid, sim_random(size)); // cut off: must not read past it
+    }
+}
 
 static void test_chips(void) {
     UHFTagChip chip;
@@ -1202,6 +1451,7 @@ int main(void) {
         TEST(write_ignored),
         TEST(write_only_what_is_known),
         TEST(write_short_rfu),
+        TEST(write_edited),
         TEST(write_updates_list),
         TEST(write_look_again),
         TEST(write_long_user_bank),
@@ -1211,6 +1461,11 @@ int main(void) {
         TEST(write_not_the_next_tag),
         TEST(write_mix_calls_another),
         TEST(write_can_be_left),
+        TEST(editor),
+        TEST(editor_fields),
+        TEST(editor_empty_bank),
+        TEST(editor_tid),
+        TEST(tid_standard),
         TEST(chips),
         TEST(restart),
         TEST(umi),
@@ -1222,6 +1477,7 @@ int main(void) {
         TEST(stray_inventory),
         TEST(unreadable_neighbors),
         TEST(file_save_and_load),
+        TEST(file_update),
         TEST(file_save_list),
         TEST(file_unread_user),
         TEST(file_save_again),

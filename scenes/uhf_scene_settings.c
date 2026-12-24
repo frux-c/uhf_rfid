@@ -197,6 +197,5 @@ bool uhf_scene_settings_on_event(void* ctx, SceneManagerEvent event) {
 
 void uhf_scene_settings_on_exit(void* ctx) {
     UHFApp* uhf_app = ctx;
-    variable_item_list_set_selected_item(uhf_app->variable_item_list, 0);
-    variable_item_list_reset(uhf_app->variable_item_list);
+    uhf_reset_variable_item_list(uhf_app);
 }

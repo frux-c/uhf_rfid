@@ -12,6 +12,8 @@
 #include <gui/modules/text_input.h>
 #include <gui/modules/widget.h>
 #include <gui/modules/variable_item_list.h>
+#include <gui/modules/byte_input.h>
+#include <gui/modules/number_input.h>
 
 #include <input/input.h>
 
@@ -20,6 +22,7 @@
 #include "uhf_device.h"
 #include "uhf_tag_chip.h"
 #include "uhf_tag_list_view.h"
+#include "uhf_editor.h"
 #include "scenes/uhf_scene.h"
 
 #include <storage/storage.h>
@@ -48,6 +51,9 @@ enum UHFCustomEvent {
     UHFCustomEventTextInputDone,
     UHFCustomEventTagListChanged,
     UHFCustomEventTagListSave,
+    UHFCustomEventByteInputDone,
+    UHFCustomEventNumberInputDone,
+    UHFCustomEventEditRowsChanged,
 };
 
 // Scene state of UHFSceneReadTag: what the read scene reads
@@ -67,6 +73,12 @@ typedef enum {
     UHFSaveModeTag, // the current tag
     UHFSaveModeTagList, // every tag found by a multi-read
 } UHFSaveMode;
+
+// Scene state of UHFSceneEditChip: which list it shows
+typedef enum {
+    UHFChipListVendors,
+    UHFChipListModels,
+} UHFChipList;
 
 typedef enum {
     EventTypeTick,
@@ -92,6 +104,9 @@ struct UHFApp {
     Widget* widget;
     UHFTagListView* tag_list_view;
     uint32_t new_tags; // the listed tags to save, see uhf_device_check_list
+    ByteInput* byte_input;
+    NumberInput* number_input;
+    UHFEditor editor;
     // view setting
     bool device_verified;
     bool view_device_info;
@@ -105,6 +120,8 @@ typedef enum {
     UHFViewWidget,
     UHFViewVariableItemList,
     UHFViewTagList,
+    UHFViewByteInput,
+    UHFViewNumberInput,
 } UHFView;
 
 UHFApp* uhf_app_alloc();
@@ -116,6 +133,24 @@ void uhf_text_store_clear(UHFApp* uhf);
 void uhf_blink_start(UHFApp* uhf);
 
 void uhf_blink_stop(UHFApp* uhf);
+
+// Menu items that read and saved tags have in common; the menus' own ones start at 0
+enum {
+    UHFTagMenuEdit = 50,
+};
+
+/** Add Edit. */
+void uhf_add_tag_menu_items(UHFApp* uhf, SubmenuItemCallback callback);
+
+/** Open one of these items. Returns false for any other. */
+bool uhf_open_tag_menu_item(UHFApp* uhf, uint32_t item);
+
+/** Empty the list shared by the settings and the editor, including its OK callback. */
+void uhf_reset_variable_item_list(UHFApp* uhf);
+
+/** Ask a question of one or two short lines. Returns DialogMessageButtonBack for Back. */
+DialogMessageButton
+    uhf_ask(UHFApp* uhf_app, const char* question, const char* left, const char* right);
 
 /** Show a message with a dolphin on the right, and wait for a button. Next to it is room for
  *  about 12 characters a line. Without a text (NULL), the header can have two lines.

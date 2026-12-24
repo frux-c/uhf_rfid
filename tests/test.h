@@ -15,6 +15,7 @@ extern const char* test_name;
 
 // test_files.c
 void test_file_save_and_load(void);
+void test_file_update(void);
 void test_file_save_list(void);
 void test_file_unread_user(void);
 void test_file_save_again(void);

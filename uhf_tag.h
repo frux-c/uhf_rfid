@@ -40,6 +40,7 @@ typedef struct {
 typedef struct {
     UHFEpc epc;
     UHFBank rfu; // empty when the bank is locked or was not read
+    uint8_t edited; // WriteMask of the banks that were changed in the editor
     bool user_unread; // there may be more in the User bank than what is in user
     UHFBank tid;
     UHFBank user;
@@ -87,6 +88,8 @@ UHFBank* uhf_tag_get_bank(UHFTag* uhf_tag, BankType bank);
 const UHFEpc* uhf_tag_get_epc_id(UHFTag* uhf_tag);
 uint8_t* uhf_tag_get_rfu(UHFTag* uhf_tag);
 size_t uhf_tag_get_rfu_size(UHFTag* uhf_tag);
+/** The 4 bytes of a password as the number that commands take. */
+uint32_t uhf_pwd_to_number(const uint8_t* pwd);
 /** Kill password from the RFU bank, or NULL if the bank wasn't read that far. */
 const uint8_t* uhf_tag_get_kill_pwd(UHFTag* uhf_tag);
 /** Access password from the RFU bank, or NULL if the bank wasn't read that far. */
