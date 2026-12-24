@@ -274,6 +274,12 @@ static void read_memory(const uint8_t* cmd) {
     if(!check_password(tag, cmd, &open)) return;
     uint8_t memory[4 + UHF_BANK_MAX_BYTES];
     size_t memory_size = get_bank(tag, bank, memory);
+    if(bank == RFUBank && address == 8) tag->led_reads++;
+    if(bank == RFUBank && address == 16 && size == 2 && tag->sensor_code) {
+        memory[16] = 0x30 | tag->sensor_code >> 8; // the top 4 bits aren't part of it
+        memory[17] = tag->sensor_code & 0xFF;
+        memory_size = 18;
+    }
     if(bank == RFUBank && (tag->rfu_unreadable || !open)) {
         reply_error(0xA4, tag, ANSWER_MS);
         return;

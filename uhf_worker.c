@@ -1,5 +1,6 @@
 #include "uhf_worker.h"
 #include "uhf_tag.h"
+#include "uhf_tag_chip.h"
 
 #define UHF_WORKER_MAX_BANK_WORDS     64
 // RFU bank words holding the kill and access passwords
@@ -53,10 +54,12 @@ static const uint8_t uhf_worker_power_steps[] = {0, 2, 8, 4};
 // Tries at the same channel and power after a write worked there
 #define UHF_WORKER_WRITE_RETRIES      2
 // How long to look for other tags before writing, and how long to go on if it isn't clear
-// which one is meant. Reading the wrong one does no harm, so that doesn't take as long.
+// which one is meant. Longer if there must not be any others. Reading the wrong one does no
+// harm, so that doesn't take as long.
 #define UHF_WORKER_WRITE_LOOK_MS      300
 #define UHF_WORKER_WRITE_LOOK_MAX_MS  4000
 #define UHF_WORKER_READ_LOOK_MAX_MS   1000
+#define UHF_WORKER_ALONE_LOOK_MS      2000
 #define UHF_WORKER_WRITE_LOOK_ANSWERS 3 // on one channel
 // With several around, the closest one is written. It has to be heard this often, and stand
 // out this much. A dB that it is stronger on average counts one, and each time as often that
@@ -70,6 +73,18 @@ static const uint8_t uhf_worker_power_steps[] = {0, 2, 8, 4};
 
 // Stop using the access password on a tag that denied it this often
 #define UHF_WORKER_MAX_DENIALS 4
+
+// Kiloway LED tags
+#define UHF_WORKER_LED_WORD       4
+#define UHF_WORKER_LED_MAX_MISSES UHF_WORKER_BANKS_MAX_FAILS // each power level
+
+// NMV2D temperature sensor
+#define UHF_WORKER_SENSOR_CALIBRATION 0x1D // three words in the User bank
+#define UHF_WORKER_SENSOR_WORD        8 // in the RFU bank
+#define UHF_WORKER_SENSOR_CODE_MASK   0x0FFF
+#define UHF_WORKER_SENSOR_WRITES      8
+#define UHF_WORKER_SENSOR_READINGS    10
+#define UHF_WORKER_SENSOR_TRIES       30
 
 // TID first: it identifies the chip and is usually unique
 static const BankType uhf_worker_banks[UHF_TAG_LIST_BANKS] = {TIDBank, UserBank, RFUBank};
@@ -810,6 +825,11 @@ static void copy_bank(
         // were never read or entered
         bool clear_rest = bank == UserBank && !data->user_unread;
         if(!new->size && !clear_rest) return;
+        UHFTagChip chip;
+        if(clear_rest && uhf_tag_get_chip(uhf_tag_des, &chip) &&
+           uhf_tag_chip_has_temperature(&chip)) {
+            clear_rest = false; // that would erase the sensor's calibration
+        }
         bool all_read = read_old_bank(uhf_worker, uhf_tag_des, bank);
         if(uhf_worker_stopping(uhf_worker)) return;
         // passwords that can't be read look like an empty bank
@@ -889,9 +909,10 @@ static bool pick_closest_tag(UHFWorker* uhf_worker, uint32_t min_heard) {
     return true;
 }
 
-// Wait for a tag, and find out which one to write to: the only one, or one that is much
-// closer than the others. For reading, a good guess will do.
-static UHFWorkerEvent find_near_tag(UHFWorker* uhf_worker, UHFTag** uhf_tag) {
+// Wait for a tag, and find out which one to write to: the only one, or unless it has to be
+// alone, one that is much closer than the others. For reading, a good guess will do.
+static UHFWorkerEvent find_near_tag(UHFWorker* uhf_worker, bool alone, UHFTag** uhf_tag) {
+    const uint32_t look_ms = alone ? UHF_WORKER_ALONE_LOOK_MS : UHF_WORKER_WRITE_LOOK_MS;
     const bool reading = uhf_worker->state == UHFWorkerStateDetectSingle;
     const uint32_t look_max_ms = reading ? UHF_WORKER_READ_LOOK_MAX_MS :
                                            UHF_WORKER_WRITE_LOOK_MAX_MS;
@@ -913,7 +934,7 @@ static UHFWorkerEvent find_near_tag(UHFWorker* uhf_worker, UHFTag** uhf_tag) {
                 tag->heard++;
                 tag->link = uhf_worker->link;
             }
-            too_many = !tag && !reading;
+            too_many = (!tag && !reading) || (alone && uhf_worker->near_count > 1);
             answers++;
         } else {
             answers = 0;
@@ -921,9 +942,7 @@ static UHFWorkerEvent find_near_tag(UHFWorker* uhf_worker, UHFTag** uhf_tag) {
         // Each tag answers best on other channels, so don't stay for long
         if(answers % UHF_WORKER_WRITE_LOOK_ANSWERS == 0) change_link(uhf_worker);
         const uint32_t looked = furi_get_tick() - start;
-        if(too_many || !uhf_worker->near_count ||
-           looked < furi_ms_to_ticks(UHF_WORKER_WRITE_LOOK_MS))
-            continue;
+        if(too_many || !uhf_worker->near_count || looked < furi_ms_to_ticks(look_ms)) continue;
         const bool last = looked >= furi_ms_to_ticks(look_max_ms);
         found =
             pick_closest_tag(uhf_worker, UHF_WORKER_WRITE_MIN_HEARD / (last || reading ? 2 : 1));
@@ -942,7 +961,7 @@ static UHFWorkerEvent find_near_tag(UHFWorker* uhf_worker, UHFTag** uhf_tag) {
 
 UHFWorkerEvent read_single_card(UHFWorker* uhf_worker) {
     UHFTag* uhf_tag;
-    UHFWorkerEvent event = find_near_tag(uhf_worker, &uhf_tag);
+    UHFWorkerEvent event = find_near_tag(uhf_worker, false, &uhf_tag);
     if(event != UHFWorkerEventSuccess) {
         uhf_tag_free(uhf_tag);
         return event;
@@ -958,11 +977,12 @@ UHFWorkerEvent write_single_card(UHFWorker* uhf_worker) {
     if(from == NULL) return UHFWorkerEventFail;
     uhf_worker->written = uhf_worker->refused = uhf_worker->too_big = 0;
     uhf_worker->needs_pwd = false;
-    UHFWorkerEvent event = find_near_tag(uhf_worker, &des);
+    UHFWorkerEvent event = find_near_tag(uhf_worker, false, &des);
     if(event == UHFWorkerEventSuccess) {
         UHFTag* data = uhf_tag_alloc();
         *data = *from;
         if(begin_access(uhf_worker) && select_tag(uhf_worker, des)) {
+            read_old_bank(uhf_worker, des, TIDBank); // tells the chip
             // A bank that the tag refuses is no reason not to write the rest. The EPC goes
             // last: until then the tag answers to its old one.
             copy_bank(uhf_worker, WRITE_USER, UserBank, data, des);
@@ -981,6 +1001,148 @@ UHFWorkerEvent write_single_card(UHFWorker* uhf_worker) {
     }
     if(des) uhf_tag_free(des);
     return event;
+}
+
+// Look for the current tag, and get ready to change it if it is the only one around.
+static UHFWorkerEvent access_current_tag(UHFWorker* uhf_worker) {
+    UHFTag* current = uhf_worker->uhf_tag_wrapper->uhf_tag;
+    UHFTag* uhf_tag;
+    UHFWorkerEvent event = find_near_tag(uhf_worker, true, &uhf_tag);
+    if(event == UHFWorkerEventSuccess) {
+        if(!uhf_epc_equal(&uhf_tag->epc, &current->epc)) {
+            event = UHFWorkerEventFail;
+        } else if(!begin_access(uhf_worker) || !select_tag(uhf_worker, current)) {
+            event = UHFWorkerEventAborted;
+        }
+        set_link(uhf_worker);
+    }
+    if(uhf_tag) uhf_tag_free(uhf_tag);
+    return event;
+}
+
+// Reading word 4 of the RFU bank lights the LED of some Kiloway tags, so keep doing that.
+// The callback tells whenever the tag starts (Success) or stops (Fail) answering.
+static UHFWorkerEvent flash_led(UHFWorker* uhf_worker) {
+    if(!begin_access(uhf_worker) ||
+       !select_tag(uhf_worker, uhf_worker->uhf_tag_wrapper->uhf_tag)) {
+        return UHFWorkerEventAborted;
+    }
+    bool answering = false;
+    size_t misses = 0;
+    set_link(uhf_worker);
+    while(!uhf_worker_stopping(uhf_worker)) {
+        const uint8_t* data;
+        size_t size;
+        M100ResponseType status = m100_read_words(
+            uhf_worker->module,
+            uhf_worker->uhf_tag_wrapper->uhf_tag,
+            RFUBank,
+            UHF_WORKER_LED_WORD,
+            1,
+            &data,
+            &size);
+        password_denied(uhf_worker, status, &uhf_worker->denials);
+        bool answered = status == M100SuccessResponse || tag_refused(status);
+        misses = answered ? 0 : misses + 1;
+        if(answered) {
+            keep_link(uhf_worker);
+        } else {
+            next_link(uhf_worker);
+        }
+        if(answered != answering && (answered || misses >= UHF_WORKER_LED_MAX_MISSES)) {
+            answering = answered;
+            uhf_worker->callback(
+                answering ? UHFWorkerEventSuccess : UHFWorkerEventFail, uhf_worker->ctx);
+        }
+    }
+    return UHFWorkerEventAborted;
+}
+
+// Read words of the current tag, trying again a few times.
+static bool read_words(
+    UHFWorker* uhf_worker,
+    BankType bank,
+    uint16_t address,
+    uint16_t* words,
+    size_t count) {
+    for(size_t i = 0; i < UHF_WORKER_SENSOR_TRIES && !uhf_worker_stopping(uhf_worker); i++) {
+        const uint8_t* data;
+        size_t size;
+        M100ResponseType status = m100_read_words(
+            uhf_worker->module,
+            uhf_worker->uhf_tag_wrapper->uhf_tag,
+            bank,
+            address,
+            count,
+            &data,
+            &size);
+        password_denied(uhf_worker, status, &uhf_worker->denials);
+        if(status != M100SuccessResponse || size < count * 2) {
+            next_link(uhf_worker);
+            continue;
+        }
+        keep_link(uhf_worker);
+        for(size_t word = 0; word < count; word++) {
+            words[word] = data[word * 2] << 8 | data[word * 2 + 1];
+        }
+        return true;
+    }
+    return false;
+}
+
+// Temperature of an NMV2D, following the maker's application note AN202101: read the
+// calibration words, have the tag do some writes to set up its power supply, then average
+// a number of sensor readings without the lowest and highest.
+static UHFWorkerEvent read_temperature(UHFWorker* uhf_worker) {
+    UHFWorkerEvent event = access_current_tag(uhf_worker);
+    if(event != UHFWorkerEventSuccess) return event;
+    uint16_t calibration[3];
+    uint16_t first_word;
+    if(!read_words(uhf_worker, UserBank, UHF_WORKER_SENSOR_CALIBRATION, calibration, 3) ||
+       !read_words(uhf_worker, UserBank, 0, &first_word, 1)) {
+        return UHFWorkerEventFail;
+    }
+    // The note writes zeros to User word 0. Writing back what it holds does the same job
+    // without losing data.
+    size_t writes = 0;
+    for(size_t i = 0; writes < UHF_WORKER_SENSOR_WRITES && i < UHF_WORKER_SENSOR_TRIES; i++) {
+        if(uhf_worker_stopping(uhf_worker)) return UHFWorkerEventAborted;
+        bool written = m100_write_word(
+                           uhf_worker->module,
+                           uhf_worker->uhf_tag_wrapper->uhf_tag,
+                           UserBank,
+                           0,
+                           first_word) == M100SuccessResponse;
+        writes = written ? writes + 1 : 0; // they have to be in a row
+        if(written) {
+            keep_link(uhf_worker);
+        } else {
+            next_link(uhf_worker);
+        }
+    }
+    if(writes < UHF_WORKER_SENSOR_WRITES) return UHFWorkerEventFail;
+
+    uint32_t sum = 0;
+    uint16_t lowest = UINT16_MAX, highest = 0;
+    size_t readings = 0;
+    for(size_t i = 0; readings < UHF_WORKER_SENSOR_READINGS && i < UHF_WORKER_SENSOR_TRIES; i++) {
+        uint16_t code;
+        if(!read_words(uhf_worker, RFUBank, UHF_WORKER_SENSOR_WORD, &code, 1)) break;
+        code &= UHF_WORKER_SENSOR_CODE_MASK;
+        if(!code) continue; // not a reading
+        sum += code;
+        lowest = MIN(lowest, code);
+        highest = MAX(highest, code);
+        readings++;
+    }
+    if(uhf_worker_stopping(uhf_worker)) return UHFWorkerEventAborted;
+    if(readings < UHF_WORKER_SENSOR_READINGS) return UHFWorkerEventFail;
+    uhf_worker->temperature = uhf_tag_chip_temperature(
+        calibration[0],
+        calibration[1],
+        calibration[2],
+        (float)(sum - lowest - highest) / (readings - 2));
+    return UHFWorkerEventSuccess;
 }
 
 int32_t uhf_worker_task(void* ctx) {
@@ -1003,6 +1165,12 @@ int32_t uhf_worker_task(void* ctx) {
         break;
     case UHFWorkerStateWriteSingle:
         event = write_single_card(uhf_worker);
+        break;
+    case UHFWorkerStateFlashLed:
+        event = flash_led(uhf_worker);
+        break;
+    case UHFWorkerStateReadTemperature:
+        event = read_temperature(uhf_worker);
         break;
     default:
         return 0;

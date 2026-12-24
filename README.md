@@ -55,6 +55,8 @@ This repository contains a UHF RFID application developed for FlipperZero, a ver
   - [x] View multiple on a list view
   - [x] Save all found tags to a folder
   - [x] Read all banks of the found tags in the background (optional)
+  - [x] Flash the LED of Kiloway tags (TMN 012, 016 and 211)
+  - [x] Read the temperature of NMV2D tags (not tested on a real one yet)
 
 ## Requirements
 

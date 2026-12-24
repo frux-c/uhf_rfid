@@ -29,8 +29,9 @@ typedef struct {
     bool rfu_unreadable; // read protected
     bool rfu_end_locked; // says locked past the end of the RFU bank, like the UCODE 9
     bool locked; // writes, and reading the RFU bank, take its access password
+    uint16_t sensor_code; // NMV2D: word 8 of the RFU bank; 0 if there is no sensor
     // what the module did to it
-    size_t reads, writes;
+    size_t reads, writes, led_reads;
     uint32_t first_read_at;
 } SimTag;
 

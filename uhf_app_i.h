@@ -88,6 +88,12 @@ typedef enum {
     UHFWriteStepPasswordAsked, // and left without entering one, if it stays at this
 } UHFWriteStep;
 
+// Scene state of UHFSceneSpecial: which extra function of the chip it uses
+typedef enum {
+    UHFSpecialLed,
+    UHFSpecialTemperature,
+} UHFSpecial;
+
 typedef enum {
     EventTypeTick,
     EventTypeKey,
@@ -146,9 +152,11 @@ void uhf_blink_stop(UHFApp* uhf);
 // Menu items that read and saved tags have in common; the menus' own ones start at 0
 enum {
     UHFTagMenuEdit = 50,
+    UHFTagMenuLed,
+    UHFTagMenuTemperature,
 };
 
-/** Add Edit. */
+/** Add Edit, and the extra functions of the current tag's chip. */
 void uhf_add_tag_menu_items(UHFApp* uhf, SubmenuItemCallback callback);
 
 /** Open one of these items. Returns false for any other. */

@@ -262,7 +262,15 @@ void uhf_blink_stop(UHFApp* uhf_app) {
 
 void uhf_add_tag_menu_items(UHFApp* uhf_app, SubmenuItemCallback callback) {
     Submenu* submenu = uhf_app->submenu;
+    UHFTagChip chip;
     submenu_add_item(submenu, "Edit", UHFTagMenuEdit, callback, uhf_app);
+    if(!uhf_tag_get_chip(uhf_app->uhf_device->uhf_tag_wrapper->uhf_tag, &chip)) return;
+    if(uhf_tag_chip_has_led(&chip)) {
+        submenu_add_item(submenu, "Flash LED", UHFTagMenuLed, callback, uhf_app);
+    }
+    if(uhf_tag_chip_has_temperature(&chip)) {
+        submenu_add_item(submenu, "Read Temperature", UHFTagMenuTemperature, callback, uhf_app);
+    }
 }
 
 bool uhf_open_tag_menu_item(UHFApp* uhf_app, uint32_t item) {
@@ -271,6 +279,14 @@ bool uhf_open_tag_menu_item(UHFApp* uhf_app, uint32_t item) {
         uhf_editor_begin(&uhf_app->editor, uhf_app->uhf_device->uhf_tag_wrapper->uhf_tag);
         scene_manager_set_scene_state(scene_manager, UHFSceneEdit, 0);
         scene_manager_next_scene(scene_manager, UHFSceneEdit);
+        return true;
+    }
+    if(item == UHFTagMenuLed || item == UHFTagMenuTemperature) {
+        scene_manager_set_scene_state(
+            scene_manager,
+            UHFSceneSpecial,
+            item == UHFTagMenuLed ? UHFSpecialLed : UHFSpecialTemperature);
+        scene_manager_next_scene(scene_manager, UHFSceneSpecial);
         return true;
     }
     return false;

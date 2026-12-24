@@ -16,6 +16,9 @@ typedef enum {
     UHFWorkerStateDetectMultiple, // inventory into tag_list until stopped
     UHFWorkerStateReadSelected, // full read of the tag set with uhf_worker_set_target
     UHFWorkerStateWriteSingle,
+    // extra functions of some chips, on the tag in uhf_tag_wrapper
+    UHFWorkerStateFlashLed,
+    UHFWorkerStateReadTemperature,
     // Transition
     UHFWorkerStateStop,
 } UHFWorkerState;
@@ -75,6 +78,7 @@ typedef struct UHFWorker {
     uint8_t refused; // banks that the tag didn't take
     uint8_t too_big; // those of them that it has no room for
     bool needs_pwd; // another password may get the refused ones written
+    int16_t temperature; // in tenths of a degree C, from UHFWorkerStateReadTemperature
     void* ctx;
 } UHFWorker;
 

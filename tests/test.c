@@ -679,6 +679,16 @@ static void test_write_unread_user(void) {
     sim_worker_free(worker);
 }
 
+// The calibration of a temperature sensor lies in its User bank
+static void test_write_keeps_calibration(void) {
+    SimTag* tag = sim_add_tag(EPC_A, "E281 9100", "1111 2222", RFU);
+    UHFWorker* worker = writing_worker(EPC_B);
+    m100_enable_write_mask(worker->module, WRITE_USER);
+    CHECK(sim_run(worker, UHFWorkerStateWriteSingle, 20000) == UHFWorkerEventSuccess);
+    CHECK(has_bank(tag->tag.user.data, 4, "1111 2222"));
+    sim_worker_free(worker);
+}
+
 // A bank that the tag refuses doesn't stop the others, and the user gets to know which
 static void test_write_tells_refused(void) {
     // too big for the tag
@@ -1221,6 +1231,49 @@ static void test_write_can_be_left(void) {
     sim_worker_free(worker);
 }
 
+// Extra functions
+
+static void test_led(void) {
+    SimTag* tag = sim_add_tag(EPC_A, "E281 D016 0000", "", "0000 0000 0000 0000 0000");
+    tag->max_power = 21;
+    UHFWorker* worker = ready_worker();
+    UHFTag* current = uhf_tag_alloc();
+    *current = tag->tag;
+    uhf_tag_wrapper_set_tag(worker->uhf_tag_wrapper, current);
+    sim_run(worker, UHFWorkerStateFlashLed, 5000);
+    CHECK(tag->led_reads > 50);
+    check_module_restored(worker, 26);
+    sim_worker_free(worker);
+}
+
+static void test_temperature(void) {
+    char user[5 * 32 + 1] = "BEEF"; // word 0, which must survive
+    for(size_t i = 1; i < 32; i++) {
+        strcat(user, i == 29 ? " 114C" : i == 30 ? " 4FD4" : i == 31 ? " 165B" : " 0000");
+    }
+    SimTag* tag = sim_add_tag(EPC_A, "E281 9001 0000", user, "0000 0000 0000 0000");
+    tag->sensor_code = 453;
+    tag->garbled = 5;
+    UHFWorker* worker = ready_worker();
+    UHFTag* current = uhf_tag_alloc();
+    *current = tag->tag;
+    uhf_tag_wrapper_set_tag(worker->uhf_tag_wrapper, current);
+    CHECK(sim_run(worker, UHFWorkerStateReadTemperature, 20000) == UHFWorkerEventSuccess);
+    CHECK(worker->temperature == 263); // the example in the maker's application note
+    CHECK(tag->tag.user.data[0] == 0xBE && tag->tag.user.data[1] == 0xEF);
+    // any other tag has no such sensor, and isn't written to
+    sim.tag_count = 0;
+    tag = sim_add_tag(EPC_A, TID_A, "", RFU);
+    CHECK(sim_run(worker, UHFWorkerStateReadTemperature, 20000) == UHFWorkerEventFail);
+    CHECK(tag->writes == 0);
+    // nor with another tag around
+    sim_add_tag(EPC_C, TID_C, user, RFU);
+    CHECK(sim_run(worker, UHFWorkerStateReadTemperature, 20000) == UHFWorkerEventManyTags);
+    CHECK(tag->writes == 0 && sim.tags[1].writes == 0);
+    check_module_restored(worker, 26);
+    sim_worker_free(worker);
+}
+
 // Editor
 
 static void test_editor(void) {
@@ -1460,7 +1513,9 @@ static void test_chips(void) {
     UHFTagChip chip;
     CHECK(uhf_tag_get_chip(&sim_add_tag(EPC_A, TID_A, "", RFU)->tag, &chip));
     CHECK(!strcmp(uhf_tag_chip_short_name(&chip), "UCODE 9"));
+    CHECK(!uhf_tag_chip_has_led(&chip) && !uhf_tag_chip_has_temperature(&chip));
     CHECK(uhf_tag_get_chip(&sim_add_tag(EPC_B, "E281 D211", "", "")->tag, &chip));
+    CHECK(uhf_tag_chip_has_led(&chip));
     CHECK(!uhf_tag_get_chip(&sim_add_tag(EPC_C, "E280", "", "")->tag, &chip));
 }
 
@@ -1641,6 +1696,7 @@ int main(void) {
         TEST(write_refused),
         TEST(write_replaces_all),
         TEST(write_unread_user),
+        TEST(write_keeps_calibration),
         TEST(write_tells_refused),
         TEST(write_unreadable_passwords),
         TEST(write_many_tags),
@@ -1667,6 +1723,8 @@ int main(void) {
         TEST(write_not_the_next_tag),
         TEST(write_mix_calls_another),
         TEST(write_can_be_left),
+        TEST(led),
+        TEST(temperature),
         TEST(editor),
         TEST(editor_fields),
         TEST(editor_empty_bank),

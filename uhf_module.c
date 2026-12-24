@@ -441,6 +441,16 @@ static M100ResponseType m100_write_words(
     return M100SuccessResponse;
 }
 
+M100ResponseType m100_write_word(
+    M100Module* module,
+    UHFTag* uhf_tag,
+    BankType bank,
+    uint16_t address,
+    uint16_t value) {
+    const uint8_t data[] = {value >> 8, value & 0xFF};
+    return m100_write_words(module, uhf_tag, bank, address, data, sizeof(data));
+}
+
 M100ResponseType m100_write_label_data_storage(
     M100Module* module,
     UHFTag* saved_tag,

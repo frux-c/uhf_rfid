@@ -122,6 +122,13 @@ M100ResponseType m100_read_words(
     uint16_t word_count,
     const uint8_t** out,
     size_t* out_size);
+/** Write one word of the selected tag's memory. */
+M100ResponseType m100_write_word(
+    M100Module* module,
+    UHFTag* uhf_tag,
+    BankType bank,
+    uint16_t address,
+    uint16_t value);
 M100ResponseType m100_read_label_data_storage(
     M100Module* module,
     UHFTag* uhf_tag,
