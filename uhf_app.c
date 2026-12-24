@@ -35,12 +35,37 @@ void uhf_format_hex_words(FuriString* out, const uint8_t* data, size_t size) {
     }
 }
 
-void uhf_format_pc_crc(FuriString* out, UHFTag* uhf_tag) {
-    furi_string_cat_printf(
-        out,
-        "PC %04X  CRC %04X",
-        uhf_tag_get_epc_pc(uhf_tag),
-        uhf_tag_get_epc_crc(uhf_tag));
+void uhf_format_banks(FuriString* out, uint8_t banks, size_t per_line) {
+    const struct {
+        WriteMask mask;
+        const char* name;
+    } names[] = {{WRITE_EPC, "EPC"}, {WRITE_TID, "TID"}, {WRITE_USER, "User"}, {WRITE_RFU, "RFU"}};
+    size_t count = 0;
+    for(size_t i = 0; i < COUNT_OF(names); i++) {
+        if(!(banks & names[i].mask)) continue;
+        if(count) furi_string_cat_str(out, count % per_line ? " + " : "\n+ ");
+        furi_string_cat_str(out, names[i].name);
+        count++;
+    }
+}
+
+void uhf_widget_add_field(
+    Widget* widget,
+    uint8_t x,
+    uint8_t value_x,
+    uint8_t y,
+    const char* label,
+    const char* value) {
+    widget_add_string_element(widget, x, y, AlignLeft, AlignTop, FontPrimary, label);
+    widget_add_string_element(widget, value_x, y, AlignLeft, AlignTop, FontKeyboard, value);
+}
+
+void uhf_widget_add_pc_crc(Widget* widget, uint8_t y, UHFTag* uhf_tag) {
+    char value[5];
+    snprintf(value, sizeof(value), "%04X", uhf_tag_get_epc_pc(uhf_tag));
+    uhf_widget_add_field(widget, 2, 19, y, "PC", value);
+    snprintf(value, sizeof(value), "%04X", uhf_tag_get_epc_crc(uhf_tag));
+    uhf_widget_add_field(widget, 54, 79, y, "CRC", value);
 }
 
 bool uhf_custom_event_callback(void* ctx, uint32_t event) {
@@ -89,6 +114,8 @@ UHFApp* uhf_alloc() {
     uhf_app->worker->uhf_tag_wrapper = uhf_tag_wrapper;
     uhf_app->uhf_device->uhf_tag_wrapper = uhf_tag_wrapper;
 
+    uhf_device_load_settings(&uhf_app->worker->settings);
+
     // Open Notification record
     uhf_app->notifications = furi_record_open(RECORD_NOTIFICATION);
 
@@ -124,6 +151,13 @@ UHFApp* uhf_alloc() {
     view_dispatcher_add_view(
         uhf_app->view_dispatcher, UHFViewWidget, widget_get_view(uhf_app->widget));
 
+    // Multi-read tag list
+    uhf_app->tag_list_view = uhf_tag_list_view_alloc(uhf_app->worker->tag_list);
+    view_dispatcher_add_view(
+        uhf_app->view_dispatcher,
+        UHFViewTagList,
+        uhf_tag_list_view_get_view(uhf_app->tag_list_view));
+
     return uhf_app;
 }
 
@@ -149,6 +183,10 @@ void uhf_free(UHFApp* uhf_app) {
     // Custom Widget
     view_dispatcher_remove_view(uhf_app->view_dispatcher, UHFViewWidget);
     widget_free(uhf_app->widget);
+
+    // Multi-read tag list (before the worker, which owns the list it shows)
+    view_dispatcher_remove_view(uhf_app->view_dispatcher, UHFViewTagList);
+    uhf_tag_list_view_free(uhf_app->tag_list_view);
 
     // Variable Item List
     view_dispatcher_remove_view(uhf_app->view_dispatcher, UHFViewVariableItemList);
@@ -200,6 +238,32 @@ void uhf_blink_start(UHFApp* uhf_app) {
 
 void uhf_blink_stop(UHFApp* uhf_app) {
     notification_message(uhf_app->notifications, &uhf_sequence_blink_stop);
+}
+
+bool uhf_show_message(
+    UHFApp* uhf_app,
+    const Icon* icon,
+    const char* header,
+    const char* text,
+    const char* action) {
+    DialogMessage* message = dialog_message_alloc();
+    if(text) {
+        dialog_message_set_header(message, header, 3, 3, AlignLeft, AlignTop);
+        uint8_t y = strchr(header, '\n') ? 29 : 18; // below the header
+        dialog_message_set_text(message, text, 3, y, AlignLeft, AlignTop);
+    } else {
+        dialog_message_set_header(message, header, 6, 28, AlignLeft, AlignCenter);
+    }
+    // in the corner, or above the button if there is one
+    uint8_t bottom = action ? 52 : 64;
+    uint8_t height = icon_get_height(icon);
+    dialog_message_set_icon(
+        message, icon, 128 - icon_get_width(icon), bottom > height ? bottom - height : 0);
+    dialog_message_set_buttons(message, "Back", NULL, action);
+    bool confirmed = dialog_message_show(uhf_app->uhf_device->dialogs, message) ==
+                     DialogMessageButtonRight;
+    dialog_message_free(message);
+    return confirmed;
 }
 
 void uhf_show_loading_popup(void* ctx, bool show) {

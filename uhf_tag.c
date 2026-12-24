@@ -1,4 +1,5 @@
 #include "uhf_tag.h"
+#include <furi.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -96,6 +97,32 @@ void uhf_tag_set_user_size(UHFTag* uhf_tag, size_t size) {
 }
 
 // getters
+
+UHFTagMerge uhf_tag_merge(UHFTag* known, const UHFTag* found) {
+    if(!uhf_epc_equal(&known->epc, &found->epc)) return UHFTagMergeDifferent;
+    UHFBank* const known_banks[] = {&known->tid, &known->user, &known->rfu};
+    const UHFBank* const found_banks[] = {&found->tid, &found->user, &found->rfu};
+    bool more = false;
+    for(size_t i = 0; i < COUNT_OF(known_banks); i++) {
+        // a read that was cut short has the start of the bank
+        size_t both = MIN(known_banks[i]->size, found_banks[i]->size);
+        if(memcmp(known_banks[i]->data, found_banks[i]->data, both) != 0) {
+            return UHFTagMergeDifferent;
+        }
+        more |= found_banks[i]->size > known_banks[i]->size;
+    }
+    more |= known->user_unread && !found->user_unread;
+    if(!more) return UHFTagMergeNothingNew;
+    for(size_t i = 0; i < COUNT_OF(known_banks); i++) {
+        if(found_banks[i]->size > known_banks[i]->size) *known_banks[i] = *found_banks[i];
+    }
+    known->user_unread &= found->user_unread;
+    return UHFTagMergeMore;
+}
+
+UHFBank* uhf_tag_get_bank(UHFTag* uhf_tag, BankType bank) {
+    return bank == TIDBank ? &uhf_tag->tid : bank == UserBank ? &uhf_tag->user : &uhf_tag->rfu;
+}
 
 const UHFEpc* uhf_tag_get_epc_id(UHFTag* uhf_tag) {
     return &uhf_tag->epc;

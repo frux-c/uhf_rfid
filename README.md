@@ -19,11 +19,6 @@ align-items: center;
 
 This repository contains a UHF RFID application developed for FlipperZero, a versatile multi-tool device. The app leverages the YRM100 module to enable UHF RFID functionality.
 
-## What's Ongoing
-
-Working on the settings page to allow for changing of the module's settings.
-Adding options like settings the access password, baud rate, rf power, channel, etc.
-
 ## What's Changed
 
 - Added a settings page to allow for changing of the module's settings.
@@ -41,21 +36,23 @@ Adding options like settings the access password, baud rate, rf power, channel, 
 - [x] View saved UHF RFID tags
 - [x] Write Single UHF RFID tag
   - [x] EPC Bank
-  - [ ] TID Bank (Not Supported if locked)
+  - [x] TID Bank (only on tags that allow it; most are locked at the factory)
   - [x] USER Bank
-  - [x] RFU Bank (optional, off by default; only when it was read from the source tag)
-- [ ] Change Module setting parameters **(In Progress)**
+  - [x] RFU Bank (only when it was read from the source tag)
+- [x] Change Module setting parameters
   - [x] Set Baudrates
   - [x] Set RF Power
   - [x] Set Region
   - [x] Set Frequency Hopping
-  - [ ] Set/Reset Access Password
+  - [ ] Set the access password to use for locked tags
   - [ ] Set Kill Password
   - [ ] Kill Tag
 - [ ] Edit/Create new data to write.
 - Extras
   - [x] Read multiple tags at once
   - [x] View multiple on a list view
+  - [x] Save all found tags to a folder
+  - [x] Read all banks of the found tags in the background (optional)
 
 ## Requirements
 
@@ -92,13 +89,21 @@ If you run a custom firmware (Unleashed, Momentum, ...), point `ufbt update` at 
 
 With a full firmware checkout, you can instead clone this repository into its `applications_user` folder and run `./fbt launch APPSRC=applications_user/uhf_rfid` (Windows: `fbt.cmd`, or `Ctrl+Shift+B` → `Launch App on Flipper` in VSCode).
 
+### Tests
+
+```sh
+tests/run.sh
+```
+
+runs the reader, writer and SD card code on your computer against a simulated module and simulated tags, with the error codes and timing measured on a real one. It only needs a C compiler. The screens are not covered.
+
 ## Usage
 
 1. Connect the UHF module to the Flipper's GPIO (5V, GND, TX, RX) and open **Apps → GPIO → [YRM100] UHF RFID**. The app turns on the 5V pin and shows the module info.
-2. **Read Tag** reads one tag: EPC, TID, User and, if not locked, the RFU bank (kill and access passwords). The result screen shows the chip type when it can be identified from the TID. **Save** stores it; **More → Info** shows every bank.
-3. **Read Multiple** lists every tag in range with how often each was seen; pick one to read it in full.
+2. **Read Tag** reads the closest tag: EPC, TID, User and, if not locked, the RFU bank (kill and access passwords). The result screen shows the chip type when it can be identified from the TID. **Save** stores it; **More → Info** shows every bank.
+3. **Read Multiple** lists every tag in range with its signal strength; pick one to read it in full. **Save All** (Right) stores all the tags found so far in a new folder named by date and time, or as a single file if there is only one. Tags that were saved since the app was opened are not saved again: if one was read further this time, its file is completed. While no new tags turn up, the TID, User and RFU banks of the listed tags are read in the background (a check marks finished tags); finding new tags always comes first. Save All writes whatever has been read by then. To scan for EPCs only, set **Settings → Multi Read** to **EPC**.
 4. **Saved** opens a stored tag to view, write onto another tag, or delete.
-5. **Settings** sets baud rate, RF power, region, frequency hopping, and which banks a write copies (EPC by default).
+5. **Settings** sets baud rate, RF power, region, frequency hopping, whether **Read Multiple** also reads the other banks, and which banks a write copies (all but the TID by default). Power, region and the **Read Multiple** choice are remembered. Close to the antenna, a tag answers on some radio channels and powers and not on others, so with **Freq Hopping** on the app looks for a good one and hops from there. With it off, the channel stays and only the power changes.
 
 ## Contributions
 

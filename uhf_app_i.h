@@ -19,6 +19,7 @@
 #include "uhf_worker.h"
 #include "uhf_device.h"
 #include "uhf_tag_chip.h"
+#include "uhf_tag_list_view.h"
 #include "scenes/uhf_scene.h"
 
 #include <storage/storage.h>
@@ -43,8 +44,10 @@ enum UHFCustomEvent {
     UHFCustomEventViewExit,
     UHFCustomEventWorkerExit,
     UHFCustomEventWorkerFail,
+    UHFCustomEventWorkerManyTags,
     UHFCustomEventTextInputDone,
     UHFCustomEventTagListChanged,
+    UHFCustomEventTagListSave,
 };
 
 // Scene state of UHFSceneReadTag: what the read scene reads
@@ -58,6 +61,12 @@ typedef enum {
     UHFReadMultipleFresh,
     UHFReadMultipleResume,
 } UHFReadMultipleState;
+
+// Scene state of UHFSceneSaveName: what gets saved under the entered name
+typedef enum {
+    UHFSaveModeTag, // the current tag
+    UHFSaveModeTagList, // every tag found by a multi-read
+} UHFSaveMode;
 
 typedef enum {
     EventTypeTick,
@@ -81,6 +90,8 @@ struct UHFApp {
     Loading* loading;
     TextInput* text_input;
     Widget* widget;
+    UHFTagListView* tag_list_view;
+    uint32_t new_tags; // the listed tags to save, see uhf_device_check_list
     // view setting
     bool device_verified;
     bool view_device_info;
@@ -93,6 +104,7 @@ typedef enum {
     UHFViewTextInput,
     UHFViewWidget,
     UHFViewVariableItemList,
+    UHFViewTagList,
 } UHFView;
 
 UHFApp* uhf_app_alloc();
@@ -104,6 +116,16 @@ void uhf_text_store_clear(UHFApp* uhf);
 void uhf_blink_start(UHFApp* uhf);
 
 void uhf_blink_stop(UHFApp* uhf);
+
+/** Show a message with a dolphin on the right, and wait for a button. Next to it is room for
+ *  about 12 characters a line. Without a text (NULL), the header can have two lines.
+ *  Returns whether action was chosen (NULL for only a Back button). */
+bool uhf_show_message(
+    UHFApp* uhf,
+    const Icon* icon,
+    const char* header,
+    const char* text,
+    const char* action);
 
 void uhf_show_loading_popup(void* context, bool show);
 
@@ -127,10 +149,22 @@ char* convertToHexString(uint8_t* array, size_t length);
 #define UHF_HEX_SCROLL_X       2
 #define UHF_HEX_SCROLL_WIDTH   118
 
+/** Append the banks in a WriteMask, like "EPC + User", with a line break after per_line. */
+void uhf_format_banks(FuriString* out, uint8_t banks, size_t per_line);
+
 /** Append data as monospace hex lines grouped by 16-bit word, for a text scroll element. */
 void uhf_format_hex_words(FuriString* out, const uint8_t* data, size_t size);
 
-/** Append a plain "PC xxxx  CRC xxxx" line for the tag's EPC bank. */
-void uhf_format_pc_crc(FuriString* out, UHFTag* uhf_tag);
+/** Add a bold label at x and its value, in monospace, at value_x. */
+void uhf_widget_add_field(
+    Widget* widget,
+    uint8_t x,
+    uint8_t value_x,
+    uint8_t y,
+    const char* label,
+    const char* value);
+
+/** Add a row with the PC and CRC of the tag's EPC bank. */
+void uhf_widget_add_pc_crc(Widget* widget, uint8_t y, UHFTag* uhf_tag);
 
 // bool uhf_save_read_data(UHFResponseData* uhf_response_data, Storage* storage, const char* filename);
