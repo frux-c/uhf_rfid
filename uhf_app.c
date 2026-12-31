@@ -360,7 +360,7 @@ DialogMessageButton
     uhf_ask(UHFApp* uhf_app, const char* question, const char* left, const char* right) {
     DialogMessage* message = dialog_message_alloc();
     dialog_message_set_header(message, question, 6, 28, AlignLeft, AlignCenter);
-    dialog_message_set_icon(message, &I_WarningDolphinFlip_45x42, 83, 10);
+    dialog_message_set_icon(message, &I_DolphinAsk_60x54, 68, 0);
     dialog_message_set_buttons(message, left, NULL, right);
     DialogMessageButton button = dialog_message_show(uhf_app->uhf_device->dialogs, message);
     dialog_message_free(message);
