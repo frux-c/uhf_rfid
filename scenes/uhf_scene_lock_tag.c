@@ -86,7 +86,7 @@ bool uhf_scene_lock_tag_on_event(void* ctx, SceneManagerEvent event) {
         if(!(had_one ? uhf_ask_retry(uhf_app, &I_DolphinMad_66x47, "Wrong\nPassword", NULL) :
                        uhf_show_message(
                            uhf_app,
-                           &I_WarningDolphinFlip_45x42,
+                           &I_DolphinSulk_57x47,
                            "Tag Is Locked",
                            "It wants its\npassword",
                            "Unlock"))) {

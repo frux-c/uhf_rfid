@@ -17,7 +17,7 @@ void uhf_open_switch_pc(UHFApp* uhf_app) {
         "PC %04X, not %04X",
         worker->written_pc,
         uhf_scene_switch_pc_get_new(uhf_app));
-    // no icon, for the reason to fit
+    // no icon, for the reason to fit. Fix works on the tag again, like Retry, so it's on the left
     DialogMessageButton button = uhf_show_step(
         uhf_app,
         NULL,
@@ -25,9 +25,9 @@ void uhf_open_switch_pc(UHFApp* uhf_app) {
         worker->wanted_umi ?
             "Readers that check the PC\nwon't accept it. A fix may\nchange the 1st User word." :
             "Readers that check the PC\nwon't accept it. A fix may\nerase the 1st User word.",
-        "Skip",
-        "Fix");
-    if(button == DialogMessageButtonRight) {
+        "Fix",
+        "Skip");
+    if(button == DialogMessageButtonLeft) {
         scene_manager_next_scene(uhf_app->scene_manager, UHFSceneSwitchPc);
     }
 }
@@ -74,11 +74,7 @@ bool uhf_scene_switch_pc_on_event(void* ctx, SceneManagerEvent event) {
             uhf_app, &I_WarningDolphinFlip_45x42, header, "Is this the\noriginal?", NULL);
     } else if(event.event == UHFCustomEventWorkerLocked) {
         uhf_show_message(
-            uhf_app,
-            &I_WarningDolphinFlip_45x42,
-            "Tag Is Locked",
-            "Set password\nin Settings",
-            NULL);
+            uhf_app, &I_DolphinSulk_57x47, "Tag Is Locked", "Set password\nin Settings", NULL);
     } else if(!uhf_show_worker_error(uhf_app, event.event)) {
         uhf_show_message(
             uhf_app, &I_DolphinCry_49x54, "Not Changed", "This tag won't\nchange its PC", NULL);

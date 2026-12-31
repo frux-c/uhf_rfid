@@ -65,9 +65,9 @@ static bool uhf_scene_write_tag_ask_password(UHFApp* uhf_app) {
     uhf_format_banks(text, uhf_app->worker->refused, 2);
     const char* banks = furi_string_get_cstr(text);
     bool confirmed =
-        had_one ? uhf_ask_retry(uhf_app, &I_DolphinMad_66x47, "Wrong\nPassword", banks) :
-                  uhf_show_message(
-                      uhf_app, &I_WarningDolphinFlip_45x42, "Tag Is Locked", banks, "Unlock");
+        had_one ?
+            uhf_ask_retry(uhf_app, &I_DolphinMad_66x47, "Wrong\nPassword", banks) :
+            uhf_show_message(uhf_app, &I_DolphinSulk_57x47, "Tag Is Locked", banks, "Unlock");
     furi_string_free(text);
     return confirmed;
 }

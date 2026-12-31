@@ -60,6 +60,11 @@ void uhf_scene_read_tag_success_on_enter(void* ctx) {
     furi_string_free(temp_str);
 }
 
+static void uhf_scene_read_tag_success_save(UHFApp* uhf_app) {
+    scene_manager_set_scene_state(uhf_app->scene_manager, UHFSceneSaveName, UHFSaveModeTag);
+    scene_manager_next_scene(uhf_app->scene_manager, UHFSceneSaveName);
+}
+
 // Ask before losing what was edited, like the NFC app does. Returns whether to go on.
 static bool uhf_scene_read_tag_success_confirm(UHFApp* uhf_app, bool retry) {
     if(!uhf_app->tag_unsaved) return true;
@@ -77,12 +82,14 @@ static bool uhf_scene_read_tag_success_confirm(UHFApp* uhf_app, bool retry) {
         AlignTop);
     dialog_message_set_text(
         message, "All unsaved data will be lost", 64, 12, AlignCenter, AlignTop);
-    dialog_message_set_buttons(message, retry ? "Retry" : "Exit", NULL, "Stay");
-    const bool confirmed = dialog_message_show(uhf_app->uhf_device->dialogs, message) ==
-                           DialogMessageButtonLeft;
+    // "Continue" would cover Save
+    dialog_message_set_buttons(message, "Back", "Save", retry ? "Retry" : "Exit");
+    const DialogMessageButton button = dialog_message_show(uhf_app->uhf_device->dialogs, message);
     dialog_message_free(message);
-    if(confirmed) uhf_app->tag_unsaved = false;
-    return confirmed;
+    if(button == DialogMessageButtonCenter) uhf_scene_read_tag_success_save(uhf_app);
+    if(button != DialogMessageButtonRight) return false;
+    uhf_app->tag_unsaved = false;
+    return true;
 }
 
 bool uhf_scene_read_tag_success_on_event(void* ctx, SceneManagerEvent event) {
@@ -114,9 +121,7 @@ bool uhf_scene_read_tag_success_on_event(void* ctx, SceneManagerEvent event) {
             // back to the read scene, which starts detecting again
             consumed = scene_manager_previous_scene(uhf_app->scene_manager);
         } else if(event.event == GuiButtonTypeCenter) {
-            scene_manager_set_scene_state(
-                uhf_app->scene_manager, UHFSceneSaveName, UHFSaveModeTag);
-            scene_manager_next_scene(uhf_app->scene_manager, UHFSceneSaveName);
+            uhf_scene_read_tag_success_save(uhf_app);
             consumed = true;
         } else if(event.event == GuiButtonTypeRight) {
             scene_manager_next_scene(uhf_app->scene_manager, UHFSceneTagMenu);
