@@ -39,11 +39,16 @@ static void uhf_scene_check_writable_show(UHFApp* uhf_app) {
     Widget* widget = uhf_app->widget;
     widget_reset(widget);
     widget_add_string_element(widget, 2, 1, AlignLeft, AlignTop, FontPrimary, "Can Write");
-    widget_add_line_element(widget, 0, 12, 127, 12);
+    bool happy = true; // about everything but the TID, which most tags have locked
     for(size_t i = 0; i < COUNT_OF(banks); i++) {
-        uhf_widget_add_field(
-            widget, 2, 40, 15 + 12 * i, banks[i], texts[uhf_app->worker->writable[i]]);
+        const UHFWritable writable = uhf_app->worker->writable[i];
+        // next to the dolphin there is no room for "With password"
+        if(i == 1 ? writable == UHFWritableWithPassword : writable != UHFWritableYes)
+            happy = false;
+        uhf_widget_add_field(widget, 2, 30, 15 + 12 * i, banks[i], texts[writable]);
     }
+    if(happy) widget_add_icon_element(widget, 69, 1, &I_DolphinHappyFlip_59x63);
+    widget_add_line_element(widget, 0, 12, happy ? 66 : 127, 12);
     view_dispatcher_switch_to_view(uhf_app->view_dispatcher, UHFViewWidget);
 }
 
