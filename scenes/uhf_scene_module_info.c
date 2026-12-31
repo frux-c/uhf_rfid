@@ -62,6 +62,32 @@ static void uhf_scene_module_info_show_found(UHFApp* uhf_app) {
     furi_string_free(text);
 }
 
+static void uhf_scene_module_info_popup_callback(void* ctx) {
+    UHFApp* uhf_app = ctx;
+    view_dispatcher_send_custom_event(uhf_app->view_dispatcher, UHFCustomEventViewExit);
+}
+
+// At the start: the same screen with other text, then on to the main menu. Any key does that
+// sooner.
+static void uhf_scene_module_info_show_name(UHFApp* uhf_app) {
+    char name[16];
+    if(!uhf_get_module_name(uhf_app, name, sizeof(name))) name[0] = '\0';
+    snprintf(
+        uhf_app->text_store,
+        sizeof(uhf_app->text_store),
+        "%s%sModule\nFound!",
+        name,
+        name[0] ? "\n" : "");
+    Popup* popup = uhf_app->popup;
+    popup_set_icon(popup, 0, 10, &I_DolphinWait_59x54);
+    popup_set_header(popup, uhf_app->text_store, 68, 30, AlignLeft, AlignCenter);
+    popup_set_timeout(popup, 1000);
+    popup_set_context(popup, uhf_app);
+    popup_set_callback(popup, uhf_scene_module_info_popup_callback);
+    popup_enable_timeout(popup);
+    view_dispatcher_switch_to_view(uhf_app->view_dispatcher, UHFViewPopup);
+}
+
 static void uhf_scene_module_info_show_missing(UHFApp* uhf_app) {
     Widget* widget = uhf_app->widget;
 
@@ -101,7 +127,9 @@ bool uhf_scene_module_info_on_event(void* ctx, SceneManagerEvent event) {
         return false;
     }
     if(event.type != SceneManagerEventTypeCustom) return false;
-    if(event.event == GuiButtonTypeRight) return uhf_scene_module_info_leave(uhf_app);
+    if(event.event == GuiButtonTypeRight || event.event == UHFCustomEventViewExit) {
+        return uhf_scene_module_info_leave(uhf_app);
+    }
     if(event.event == GuiButtonTypeLeft) {
         uhf_worker_stop(uhf_app->worker);
         uhf_scene_module_info_start_verify(uhf_app);
@@ -111,7 +139,7 @@ bool uhf_scene_module_info_on_event(void* ctx, SceneManagerEvent event) {
     if(!uhf_app->device_verified) {
         uhf_scene_module_info_show_missing(uhf_app);
     } else if(uhf_scene_module_info_is_start(uhf_app)) {
-        return uhf_scene_module_info_leave(uhf_app);
+        uhf_scene_module_info_show_name(uhf_app);
     } else {
         uhf_scene_module_info_show_found(uhf_app);
     }
@@ -122,6 +150,7 @@ void uhf_scene_module_info_on_exit(void* ctx) {
     UHFApp* uhf_app = ctx;
     // Stop worker
     uhf_worker_stop(uhf_app->worker);
-    // clear widget
+    // Clear views
     widget_reset(uhf_app->widget);
+    popup_reset(uhf_app->popup);
 }

@@ -179,6 +179,9 @@ enum {
     UHFTagMenuKill,
 };
 
+// Returns whether there is a module
+bool uhf_get_module_name(UHFApp* uhf_app, char* name, size_t size);
+
 /** Show whether the module is ready in the corner of the menu, or stop that. */
 void uhf_show_module_status(UHFApp* uhf, bool show);
 

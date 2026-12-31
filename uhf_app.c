@@ -107,19 +107,22 @@ static void uhf_status_draw_callback(Canvas* canvas, void* _model) {
     canvas_set_color(canvas, ColorBlack);
 }
 
-void uhf_show_module_status(UHFApp* uhf_app, bool show) {
+bool uhf_get_module_name(UHFApp* uhf_app, char* name, size_t size) {
     // like "M100 26dBm V1.0"; all of it is in Settings, Module Info
     const char* version = uhf_app->worker->module->info->hw_version;
+    if(!uhf_app->device_verified || !version) return false;
+    strlcpy(name, version, size);
+    name[strcspn(name, " ")] = '\0';
+    return true;
+}
+
+void uhf_show_module_status(UHFApp* uhf_app, bool show) {
     with_view_model(
         uhf_app->status_view,
         UHFStatusModel * model,
         {
             model->show = show;
-            model->ready = uhf_app->device_verified && version;
-            if(model->ready) {
-                strlcpy(model->name, version, sizeof(model->name));
-                model->name[strcspn(model->name, " ")] = '\0';
-            }
+            model->ready = uhf_get_module_name(uhf_app, model->name, sizeof(model->name));
         },
         true);
 }
