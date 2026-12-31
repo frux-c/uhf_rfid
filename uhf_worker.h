@@ -20,6 +20,8 @@ typedef enum {
     UHFWorkerStateFlashLed,
     UHFWorkerStateReadTemperature,
     UHFWorkerStateKillTag, // with kill_pwd
+    UHFWorkerStateLockTag, // lock_banks, as lock_action says
+    UHFWorkerStateCheckWritable, // which banks can be written, into writable
     // Transition
     UHFWorkerStateStop,
 } UHFWorkerState;
@@ -33,7 +35,17 @@ typedef enum {
     UHFWorkerEventManyTags, // nothing was written, because it isn't clear to which tag
     UHFWorkerEventNoAnswer, // the tag was there, but stopped answering
     UHFWorkerEventLocked, // the tag wants an access password, or another one
+    UHFWorkerEventNoPassword, // the tag has none, so locking it would protect nothing
 } UHFWorkerEvent;
+
+// Whether a tag lets a bank be written
+typedef enum {
+    UHFWritableYes,
+    UHFWritableWithPassword,
+    UHFWritableUnknown, // locked, and we don't have the right password
+    UHFWritableNo, // not even with the password
+    UHFWritableNoBank,
+} UHFWritable;
 
 typedef void (*UHFWorkerCallback)(UHFWorkerEvent event, void* ctx);
 
@@ -79,8 +91,13 @@ typedef struct UHFWorker {
     uint8_t written; // banks that now hold the new data
     uint8_t refused; // banks that the tag didn't take
     uint8_t too_big; // those of them that it has no room for
+    uint16_t written_pc; // what the tag shows after its EPC was written, 0 if that isn't known
     bool needs_pwd; // another password may get the refused ones written
     uint32_t kill_pwd;
+    M100LockAction lock_action;
+    uint8_t lock_banks; // WriteMasks
+    uint32_t lock_pwd; // the access password of the tag that was locked, 0 for none
+    UHFWritable writable[4]; // EPC, TID, User, RFU
     int16_t temperature; // in tenths of a degree C, from UHFWorkerStateReadTemperature
     void* ctx;
 } UHFWorker;
@@ -91,6 +108,8 @@ void uhf_worker_change_state(UHFWorker* worker, UHFWorkerState state);
 /** Set the tag to read. With from_list, the next read is instant if a multi-read already
  *  read all of it. */
 void uhf_worker_set_target(UHFWorker* worker, const UHFEpc* epc, bool from_list);
+/** The PC bits that differ from the original after a write, because the tag sets them itself. */
+uint16_t uhf_worker_get_pc_difference(const UHFWorker* worker);
 void uhf_worker_start(
     UHFWorker* uhf_worker,
     UHFWorkerState state,

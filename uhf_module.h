@@ -10,7 +10,6 @@
 
 #define FRAME_START                0xBB
 #define FRAME_END                  0x7E
-#define DEFAULT_BAUDRATE           BAUD_RATES[BAUD_RATES_COUNT - 1]
 #define DEFAULT_TRANSMITTING_POWER 20 // dBm, replaced by the module's value once read
 #define DEFAULT_WORKING_REGION     WR_US
 
@@ -39,6 +38,12 @@ typedef enum {
     WRITE_RFU = 1 << 3, // bank 00: kill + access passwords
 } WriteMask;
 
+typedef enum {
+    M100LockWithPassword, // only writable with the access password
+    M100LockOpen,
+    M100LockForever, // never writable again
+} M100LockAction;
+
 typedef struct {
     M100ModuleInfo* info;
     WorkingRegion region;
@@ -47,6 +52,7 @@ typedef struct {
     uint16_t write_mask;
     uint8_t query_q; // see m100_set_query_q
     uint32_t access_pwd; // the one to use on the current tag, 0 for none
+    bool read_unanswered; // the answer to the last read may still come
     bool freq_hopping; // the user's choice
     uint8_t channel; // see m100_set_channel
     UHFUart* uart;
@@ -66,7 +72,9 @@ char* m100_get_software_version(M100Module* module);
 char* m100_get_manufacturers(M100Module* module);
 
 // module settings
-void m100_set_baudrate(M100Module* module, uint32_t baudrate);
+/** Change the module's baud rate and ours. Goes back to the old one if the module doesn't answer
+ *  at the new one, and returns false. */
+bool m100_set_baudrate(M100Module* module, uint32_t baudrate);
 uint32_t m100_get_baudrate(M100Module* module);
 bool m100_set_working_region(M100Module* module, WorkingRegion region);
 /** Read the region from the module into module->region. */
@@ -99,7 +107,7 @@ uint8_t m100_channel_count(const M100Module* module);
  * Set how many slots (2^q) a round has for tags to answer in. The module goes through all
  * of them before it gives up on a tag, so fewer slots make failed commands much quicker.
  * M100_QUERY_Q_SELECTED also makes only the selected tag answer, which reading and writing
- * need. Inventories need M100_QUERY_Q_INVENTORY.
+ * need. Inventories need M100_QUERY_Q_INVENTORY, or whatever suits the number of tags.
  */
 bool m100_set_query_q(M100Module* module, uint8_t q);
 
@@ -163,6 +171,11 @@ bool m100_multi_poll_stop(M100Module* module);
 
 /** Kill the selected tag for good. Its kill password must not be 0. */
 M100ResponseType m100_kill(M100Module* module, UHFTag* uhf_tag, uint32_t kill_pwd);
+
+/** Lock or unlock one bank of the selected tag. For RFU that is both passwords, and locking
+ *  them also hides them. */
+M100ResponseType
+    m100_lock(M100Module* module, UHFTag* uhf_tag, WriteMask bank, M100LockAction action);
 
 void m100_enable_write_mask(M100Module* module, WriteMask mask);
 void m100_disable_write_mask(M100Module* module, WriteMask mask);

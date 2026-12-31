@@ -186,7 +186,7 @@ bool saved_struct_load(const char* path, void* data, size_t size, uint8_t magic,
     FILE* file = fopen(shim_path(path), "rb");
     if(!file) return false;
     bool loaded = fgetc(file) == magic && fgetc(file) == version &&
-                  fread(data, size, 1, file) == 1;
+                  fread(data, size, 1, file) == 1 && fgetc(file) == EOF; // the exact size
     fclose(file);
     return loaded;
 }

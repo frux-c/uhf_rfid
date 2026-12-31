@@ -52,7 +52,7 @@ void uhf_device_set_name(UHFDevice* dev, const char* name);
 bool uhf_device_save(UHFDevice* dev, const char* dev_name);
 
 typedef struct {
-    uint32_t new_tags; // one bit for each listed tag that isn't saved yet
+    UHFTagListSet new_tags; // one bit for each listed tag that isn't saved yet
     size_t completed; // saved files that got data that was missing
 } UHFTagListCheck;
 
@@ -65,7 +65,7 @@ UHFTagListCheck uhf_device_check_list(UHFDevice* dev, UHFTagList* tag_list);
 bool uhf_device_save_list(
     UHFDevice* dev,
     UHFTagList* tag_list,
-    uint32_t new_tags,
+    UHFTagListSet new_tags,
     const char* name);
 
 /** Replace the last opened file with this tag. */

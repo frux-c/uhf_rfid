@@ -79,9 +79,13 @@ static void uhf_settings_show_hopping(VariableItem* item, M100Module* module) {
 // so a rejected command snaps the item back to the previous value.
 
 static void uhf_settings_set_module_baudrate(VariableItem* item) {
-    M100Module* module = variable_item_get_context(item);
+    UHFApp* uhf_app = variable_item_get_context(item);
+    M100Module* module = uhf_app->worker->module;
     uint8_t index = variable_item_get_current_value_index(item);
-    if(index < BAUD_RATES_COUNT) m100_set_baudrate(module, BAUD_RATES[index]);
+    if(index < BAUD_RATES_COUNT && m100_set_baudrate(module, BAUD_RATES[index])) {
+        uhf_app->worker->settings.fast_baud = BAUD_RATES[index] == UHF_FAST_BAUDRATE;
+        uhf_device_save_settings(&uhf_app->worker->settings);
+    }
     uhf_settings_show_baudrate(item, module);
 }
 
@@ -154,7 +158,7 @@ void uhf_scene_settings_on_enter(void* ctx) {
         "Baud Rate",
         BAUD_RATES_COUNT,
         uhf_settings_set_module_baudrate,
-        uhf_module);
+        uhf_app);
     uhf_settings_show_baudrate(item, uhf_module);
 
     item = variable_item_list_add(

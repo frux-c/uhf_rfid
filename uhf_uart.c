@@ -54,6 +54,8 @@ void uhf_uart_send(UHFUart* uart, const uint8_t* data, size_t size) {
 }
 
 void uhf_uart_send_wait(UHFUart* uart, const uint8_t* data, size_t size) {
+    // The module misses commands that come right after its last reply
+    furi_delay_us(UHF_UART_SEND_PAUSE_US);
     uhf_uart_send(uart, data, size);
     furi_hal_serial_tx_wait_complete(uart->handle);
     // furi_thread_flags_set(furi_thread_get_id(uart->thread), UHFUartWorkerWaitingDataFlag);

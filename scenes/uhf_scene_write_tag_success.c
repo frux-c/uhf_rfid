@@ -7,7 +7,27 @@
  *  E280 1160 6000 0209     (EPC that was written)
  *  1234 5678
  *  ◀ Again              Done ▶
+ *
+ *  If the tag shows another PC than the original, that and the reason come before the EPC.
  */
+
+static void uhf_scene_write_tag_success_cat_pc(FuriString* text, const UHFWorker* worker) {
+    const uint16_t difference = uhf_worker_get_pc_difference(worker);
+    if(!difference) return;
+    const char* reason = "The tag sets\nthat itself.";
+    if(difference & UHF_PC_UMI) {
+        reason = !(worker->written_pc & UHF_PC_UMI) ?
+                     "The tag doesn't show\nthat it has User data." :
+                 worker->written & WRITE_USER ? "The tag sets that\nif it has User data." :
+                                                "The tag still has its\nold User data.";
+    }
+    furi_string_cat_printf(
+        text,
+        "\e#PC %04X, not %04X\n%s\nSome readers check it.\n",
+        worker->written_pc,
+        uhf_tag_get_epc_pc(worker->uhf_tag_wrapper->uhf_tag),
+        reason);
+}
 
 void uhf_scene_write_tag_success_widget_callback(GuiButtonType result, InputType type, void* ctx) {
     furi_assert(ctx);
@@ -35,6 +55,7 @@ void uhf_scene_write_tag_success_on_enter(void* ctx) {
 
     if(written & WRITE_EPC) {
         furi_string_reset(temp_str);
+        uhf_scene_write_tag_success_cat_pc(temp_str, uhf_app->worker);
         uhf_format_hex_words(temp_str, uhf_tag_get_epc(uhf_tag), uhf_tag_get_epc_size(uhf_tag));
         widget_add_text_scroll_element(
             widget, UHF_HEX_SCROLL_X, 26, UHF_HEX_SCROLL_WIDTH, 22, furi_string_get_cstr(temp_str));

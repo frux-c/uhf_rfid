@@ -50,6 +50,7 @@ enum UHFCustomEvent {
     UHFCustomEventWorkerManyTags,
     UHFCustomEventWorkerLocked,
     UHFCustomEventWorkerNoAnswer,
+    UHFCustomEventWorkerNoPassword,
     UHFCustomEventTextInputDone,
     UHFCustomEventTagListChanged,
     UHFCustomEventTagListSave,
@@ -83,7 +84,7 @@ typedef enum {
     UHFChipListModels,
 } UHFChipList;
 
-// Scene state of UHFSceneWriteTag
+// Scene state of UHFSceneWriteTag and UHFSceneLockTag
 typedef enum {
     UHFWriteStepWrite,
     UHFWriteStepPasswordAsked, // and left without entering one, if it stays at this
@@ -125,7 +126,7 @@ struct UHFApp {
     TextInput* text_input;
     Widget* widget;
     UHFTagListView* tag_list_view;
-    uint32_t new_tags; // the listed tags to save, see uhf_device_check_list
+    UHFTagListSet new_tags; // the listed tags to save, see uhf_device_check_list
     ByteInput* byte_input;
     NumberInput* number_input;
     UHFEditor editor;

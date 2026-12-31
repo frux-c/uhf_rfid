@@ -1,36 +1,45 @@
 #include "uhf_tag_list.h"
 
+// The banks of a tag, one after the other: TID, User and RFU. An UHFTag has room for the biggest
+// ones, which is several times what most tags have.
+typedef struct {
+    uint8_t tid_size;
+    uint8_t user_size;
+    uint8_t rfu_size;
+    uint8_t data[];
+} UHFTagListBanks;
+
 struct UHFTagList {
     FuriMutex* mutex;
     size_t count;
     UHFTagListEntry entries[UHF_TAG_LIST_MAX];
-    UHFTag* tags[UHF_TAG_LIST_MAX]; // NULL until one of the tag's banks was read
+    UHFTagListBanks* banks[UHF_TAG_LIST_MAX]; // NULL until one of the tag's banks was read
 };
 
 UHFTagList* uhf_tag_list_alloc() {
     UHFTagList* list = malloc(sizeof(UHFTagList));
     list->mutex = furi_mutex_alloc(FuriMutexTypeNormal);
     list->count = 0;
-    memset(list->tags, 0, sizeof(list->tags));
+    memset(list->banks, 0, sizeof(list->banks));
     return list;
 }
 
-static void uhf_tag_list_free_tags(UHFTagList* list) {
+static void uhf_tag_list_free_banks(UHFTagList* list) {
     for(size_t i = 0; i < UHF_TAG_LIST_MAX; i++) {
-        if(list->tags[i]) uhf_tag_free(list->tags[i]);
-        list->tags[i] = NULL;
+        if(list->banks[i]) free(list->banks[i]);
+        list->banks[i] = NULL;
     }
 }
 
 void uhf_tag_list_free(UHFTagList* list) {
-    uhf_tag_list_free_tags(list);
+    uhf_tag_list_free_banks(list);
     furi_mutex_free(list->mutex);
     free(list);
 }
 
 void uhf_tag_list_reset(UHFTagList* list) {
     furi_check(furi_mutex_acquire(list->mutex, FuriWaitForever) == FuriStatusOk);
-    uhf_tag_list_free_tags(list);
+    uhf_tag_list_free_banks(list);
     list->count = 0;
     furi_mutex_release(list->mutex);
 }
@@ -83,6 +92,16 @@ size_t uhf_tag_list_get_count(UHFTagList* list) {
     return count;
 }
 
+size_t uhf_tag_list_get_live_count(UHFTagList* list) {
+    size_t live = 0;
+    furi_check(furi_mutex_acquire(list->mutex, FuriWaitForever) == FuriStatusOk);
+    for(size_t i = 0; i < list->count; i++) {
+        live += uhf_tag_list_entry_is_live(&list->entries[i]);
+    }
+    furi_mutex_release(list->mutex);
+    return live;
+}
+
 bool uhf_tag_list_get(UHFTagList* list, size_t index, UHFTagListEntry* out) {
     furi_check(furi_mutex_acquire(list->mutex, FuriWaitForever) == FuriStatusOk);
     bool found = index < list->count;
@@ -105,10 +124,15 @@ bool uhf_tag_list_find(UHFTagList* list, const UHFEpc* epc, UHFTagListEntry* out
 
 // The caller holds the mutex
 static void uhf_tag_list_copy_tag(UHFTagList* list, size_t index, UHFTag* out) {
-    if(list->tags[index]) {
-        *out = *list->tags[index];
-    } else {
-        uhf_tag_reset(out);
+    uhf_tag_reset(out);
+    const UHFTagListBanks* banks = list->banks[index];
+    if(banks) {
+        const uint8_t* data = banks->data;
+        uhf_tag_set_tid(out, data, banks->tid_size);
+        data += banks->tid_size;
+        uhf_tag_set_user(out, data, banks->user_size);
+        data += banks->user_size;
+        uhf_tag_set_rfu(out, data, banks->rfu_size);
     }
     uhf_tag_set_epc_id(out, &list->entries[index].epc);
     out->user_unread = list->entries[index].read.banks_done < UHF_TAG_LIST_BANKS;
@@ -175,8 +199,18 @@ bool uhf_tag_list_next_to_read(UHFTagList* list, size_t* index) {
 
 // The caller holds the mutex
 static void uhf_tag_list_store_tag(UHFTagList* list, size_t index, const UHFTag* tag) {
-    if(!list->tags[index]) list->tags[index] = uhf_tag_alloc();
-    *list->tags[index] = *tag;
+    const size_t size = tag->tid.size + tag->user.size + tag->rfu.size;
+    if(list->banks[index]) free(list->banks[index]);
+    UHFTagListBanks* banks = list->banks[index] = malloc(sizeof(UHFTagListBanks) + size);
+    banks->tid_size = tag->tid.size;
+    banks->user_size = tag->user.size;
+    banks->rfu_size = tag->rfu.size;
+    uint8_t* data = banks->data;
+    memcpy(data, tag->tid.data, tag->tid.size);
+    data += tag->tid.size;
+    memcpy(data, tag->user.data, tag->user.size);
+    data += tag->user.size;
+    memcpy(data, tag->rfu.data, tag->rfu.size);
 }
 
 void uhf_tag_list_set_banks(
@@ -219,8 +253,8 @@ void uhf_tag_list_set_unread(UHFTagList* list, const UHFEpc* epc) {
         size_t index = entry - list->entries;
         entry->read = (UHFTagListReadState){0};
         entry->has_tid = false;
-        if(list->tags[index]) uhf_tag_free(list->tags[index]);
-        list->tags[index] = NULL;
+        if(list->banks[index]) free(list->banks[index]);
+        list->banks[index] = NULL;
     }
     furi_mutex_release(list->mutex);
 }

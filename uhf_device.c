@@ -16,7 +16,7 @@ static const uint32_t uhf_file_version = 1;
 // UHFSettings changes.
 #define UHF_SETTINGS_PATH    APP_DATA_PATH("settings.bin")
 #define UHF_SETTINGS_MAGIC   0x55
-#define UHF_SETTINGS_VERSION 1
+#define UHF_SETTINGS_VERSION 2
 
 UHFDevice* uhf_device_alloc() {
     UHFDevice* uhf_device = malloc(sizeof(UHFDevice));
@@ -275,7 +275,7 @@ static void uhf_device_check_file(
     FuriString* name = furi_string_alloc();
     bool deprecated;
     for(size_t i = 0; uhf_tag_list_get_tag(tag_list, i, found); i++) {
-        if(!(check->new_tags & (1UL << i))) continue;
+        if(!(check->new_tags & ((UHFTagListSet)1 << i))) continue;
         furi_string_reset(name);
         uhf_device_cat_epc_name(name, &found->epc);
         size_t length = strlen(path), name_length = furi_string_size(name);
@@ -290,7 +290,7 @@ static void uhf_device_check_file(
             if(!uhf_device_replace_file(dev, known, path)) break;
             check->completed++;
         }
-        check->new_tags &= ~(1UL << i);
+        check->new_tags &= ~((UHFTagListSet)1 << i);
         break;
     }
     furi_string_free(name);
@@ -301,7 +301,9 @@ static void uhf_device_check_file(
 UHFTagListCheck uhf_device_check_list(UHFDevice* dev, UHFTagList* tag_list) {
     furi_assert(dev);
     size_t count = uhf_tag_list_get_count(tag_list);
-    UHFTagListCheck check = {.new_tags = count < 32 ? (1UL << count) - 1 : UINT32_MAX};
+    // a shift by all of the bits isn't defined
+    UHFTagListCheck check = {
+        .new_tags = count ? ~(UHFTagListSet)0 >> (UHF_TAG_LIST_MAX - count) : 0};
     FuriString* path = furi_string_alloc();
     File* folder = storage_file_alloc(dev->storage);
     for(size_t i = 0; i < UHF_RECENT_SAVES && check.new_tags; i++) {
@@ -328,7 +330,7 @@ UHFTagListCheck uhf_device_check_list(UHFDevice* dev, UHFTagList* tag_list) {
 bool uhf_device_save_list(
     UHFDevice* dev,
     UHFTagList* tag_list,
-    uint32_t new_tags,
+    UHFTagListSet new_tags,
     const char* name) {
     furi_assert(dev);
     if(!new_tags) return false;
@@ -346,7 +348,7 @@ bool uhf_device_save_list(
         saved = true;
         size_t number = 0; // keeps the names unique
         for(size_t i = 0; saved && uhf_tag_list_get_tag(tag_list, i, uhf_tag); i++) {
-            if(!(new_tags & (1UL << i))) continue;
+            if(!(new_tags & ((UHFTagListSet)1 << i))) continue;
             furi_string_set(path, target);
             if(use_folder) {
                 furi_string_cat_printf(path, "/%02u_", (unsigned)++number);
@@ -442,12 +444,18 @@ void uhf_device_set_loading_callback(UHFDevice* dev, UHFLoadingCallback callback
 }
 
 void uhf_device_load_settings(UHFSettings* settings) {
-    if(!saved_struct_load(
+    *settings = (UHFSettings){0};
+    if(saved_struct_load(
            UHF_SETTINGS_PATH,
            settings,
            sizeof(*settings),
            UHF_SETTINGS_MAGIC,
            UHF_SETTINGS_VERSION)) {
+        return;
+    }
+    // version 1 ended before fast_baud
+    if(!saved_struct_load(
+           UHF_SETTINGS_PATH, settings, offsetof(UHFSettings, fast_baud), UHF_SETTINGS_MAGIC, 1)) {
         *settings = (UHFSettings){.read_banks = true};
     }
 }

@@ -40,6 +40,8 @@ static bool uhf_scene_edit_bytes_use_password(UHFApp* uhf_app) {
     uhf_app->worker->access_pwd = uhf_pwd_to_number(uhf_app->editor.used_pwd);
     if(scene_manager_has_previous_scene(scene_manager, UHFSceneWriteTag)) {
         scene_manager_set_scene_state(scene_manager, UHFSceneWriteTag, UHFWriteStepWrite);
+    } else if(scene_manager_has_previous_scene(scene_manager, UHFSceneLockTag)) {
+        scene_manager_set_scene_state(scene_manager, UHFSceneLockTag, UHFWriteStepWrite);
     } else if(scene_manager_has_previous_scene(scene_manager, UHFSceneReadTagSuccess)) {
         scene_manager_set_scene_state(scene_manager, UHFSceneReadTag, UHFReadModeUnlock);
         return scene_manager_search_and_switch_to_previous_scene(scene_manager, UHFSceneReadTag);

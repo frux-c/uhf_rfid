@@ -1,5 +1,6 @@
 // Saving, loading and comparing tags on the SD card
 #include <unistd.h>
+#include <toolbox/saved_struct.h>
 #include "../uhf_device.h"
 #include "sim.h"
 #include "test.h"
@@ -247,13 +248,13 @@ void test_file_save_again(void) {
 void test_file_many_saves(void) {
     UHFDevice* device = new_device();
     UHFTagList* list = uhf_tag_list_alloc();
-    for(unsigned i = 0; i < 40; i++) {
+    for(unsigned i = 0; i < UHF_TAG_LIST_MAX + 8; i++) {
         char epc[32];
         snprintf(epc, sizeof(epc), "E280 1160 %04X", i);
         list_tag(list, make_tag(epc, "", "", ""));
     }
     UHFTagListCheck check = uhf_device_check_list(device, list);
-    CHECK(check.new_tags == UINT32_MAX);
+    CHECK(check.new_tags == UINT64_MAX);
     CHECK(uhf_device_save_list(device, list, check.new_tags, "all"));
     CHECK(count_files("/data/all") == UHF_TAG_LIST_MAX);
     CHECK(!uhf_device_check_list(device, list).new_tags);
@@ -282,5 +283,17 @@ void test_file_settings(void) {
     settings = (UHFSettings){0};
     uhf_device_load_settings(&settings);
     CHECK(!settings.read_banks && settings.power == 24 && settings.region == 2);
+    CHECK(!settings.fast_baud);
+    settings.fast_baud = true;
+    uhf_device_save_settings(&settings);
+    settings = (UHFSettings){0};
+    uhf_device_load_settings(&settings);
+    CHECK(settings.fast_baud && settings.power == 24);
+    // a file from version 2.1.0, which didn't have fast_baud
+    const uint8_t old[] = {false, 22, 3};
+    saved_struct_save(APP_DATA_PATH("settings.bin"), old, sizeof(old), 0x55, 1);
+    uhf_device_load_settings(&settings);
+    CHECK(!settings.read_banks && settings.power == 22 && settings.region == 3);
+    CHECK(!settings.fast_baud);
     free_device(device);
 }

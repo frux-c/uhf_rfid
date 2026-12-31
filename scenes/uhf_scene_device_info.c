@@ -8,6 +8,7 @@
  *  1234 5678               ▼
  *  ◀ RFU               TID ▶   (Left/Right switches bank)
  *
+ *  The TID page starts with the chip's name.
  *  PC/CRC, MDID/TMN and the passwords are rows of their own above the scroll box,
  *  because its text can't mix bold labels with plain values.
  *  The RFU page decodes the kill and access passwords (TDS 9.2), then shows
@@ -86,17 +87,23 @@ static void uhf_scene_device_info_render(UHFApp* uhf_app) {
     }
     UHFTagChip chip;
     if(bank == UHFTagInfoTID && uhf_tag_get_chip(uhf_tag, &chip)) {
+        FuriString* name = furi_string_alloc();
         if(chip.vendor && chip.model &&
            strlen(chip.vendor) + 1 + strlen(chip.model) <= UHF_CHIP_LINE_CHARS) {
-            furi_string_printf(temp_str, "\e#%s %s\n", chip.vendor, chip.model);
+            furi_string_printf(name, "%s %s", chip.vendor, chip.model);
         } else if(chip.vendor && chip.model) {
-            // too wide for one bold line: model first, vendor under it
-            furi_string_printf(temp_str, "\e#%s\n%s\n", chip.model, chip.vendor);
+            // too wide for one line: the vendor goes above the TID
+            furi_string_set(name, chip.model);
+            furi_string_printf(temp_str, "%s\n", chip.vendor);
         } else if(chip.vendor) {
-            furi_string_printf(temp_str, "\e#%s\n", chip.vendor);
+            furi_string_set(name, chip.vendor);
         } else {
-            furi_string_set(temp_str, "\e#Unknown chip\n");
+            furi_string_set(name, "Unknown chip");
         }
+        widget_add_string_element(
+            widget, 2, y, AlignLeft, AlignTop, FontPrimary, furi_string_get_cstr(name));
+        furi_string_free(name);
+        y += UHF_INFO_ROW_HEIGHT;
         char value[4];
         snprintf(value, sizeof(value), "%03X", chip.mdid & 0xFFF);
         uhf_widget_add_field(widget, 2, 32, y, "MDID", value);

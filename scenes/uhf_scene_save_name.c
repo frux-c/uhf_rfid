@@ -19,7 +19,7 @@ void uhf_scene_save_name_on_enter(void* context) {
     UHFApp* uhf_app = context;
     bool is_tag_list = uhf_scene_save_name_is_tag_list(uhf_app);
     // several tags go into a folder, a single one is saved as a plain file
-    uint32_t new_tags = uhf_app->new_tags;
+    UHFTagListSet new_tags = uhf_app->new_tags;
     bool is_folder = is_tag_list && (new_tags & (new_tags - 1)) != 0;
 
     // Setup view

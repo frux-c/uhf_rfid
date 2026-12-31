@@ -1,9 +1,10 @@
 #include "sim.h"
 
-#define INVENTORY_REPLY_MS 23
-#define ANSWER_MS          28
+#define INVENTORY_REPLY_MS   23 // with a tag or two; 6 of them answered every 10 ms
+#define INVENTORY_REPLIES_MS 10
+#define ANSWER_MS            28
 // How long the module looks for a tag that doesn't answer
-#define NO_ANSWER_MS(q)    ((q) >= 4 ? 90 : 25 + 8 * (q))
+#define NO_ANSWER_MS(q)      ((q) >= 4 ? 90 : 25 + 8 * (q))
 
 #define NEVER 0xFFFFFFFFU
 
@@ -85,6 +86,9 @@ FuriThreadState furi_thread_get_state(FuriThread* thread) {
 
 // Replies
 
+static uint8_t held[256];
+static size_t held_size;
+
 static void
     reply(uint8_t type, uint8_t command, const uint8_t* payload, size_t size, uint32_t ms) {
     if(sim_random(100) < sim.lost) return;
@@ -97,6 +101,11 @@ static void
     frame[5 + size] = checksum(frame + 1, 4 + size);
     frame[6 + size] = 0x7E;
     if(sim_random(100) < sim.damaged) frame[sim_random(size + 7)] ^= 1 << sim_random(8);
+    if(sim.hold_read && command == 0x39) {
+        sim.hold_read = false;
+        memcpy(held, frame, held_size = size + 7);
+        return;
+    }
     assert(stream.tail + size + 7 <= sizeof(stream.data));
     memcpy(stream.data + stream.tail, frame, size + 7);
     stream.tail += size + 7;
@@ -177,7 +186,12 @@ static void poll_once(uint8_t type) {
         memcpy(payload + 3, epc->data, epc->size);
         payload[3 + epc->size] = epc->crc >> 8;
         payload[4 + epc->size] = epc->crc & 0xFF;
-        reply(type, 0x22, payload, 5 + epc->size, INVENTORY_REPLY_MS);
+        reply(
+            type,
+            0x22,
+            payload,
+            5 + epc->size,
+            present < 5 ? INVENTORY_REPLY_MS : INVENTORY_REPLIES_MS);
         return;
     }
     reply_error(0x15, NULL, INVENTORY_REPLY_MS);
@@ -233,12 +247,23 @@ static SimTag* reach_tag(uint8_t error) {
     return tag;
 }
 
+// The lock bits of the part of the memory that an address is in: 2 for with password only,
+// 1 for never changing again
+static uint8_t get_lock(const SimTag* tag, uint8_t bank, size_t address) {
+    uint8_t shift = bank == RFUBank ? (address < 4 ? 8 : 6) :
+                    bank == EPCBank ? 4 :
+                    bank == TIDBank ? 2 :
+                                      0;
+    return tag->locks >> shift & 3;
+}
+
 // Whether the password in the command opens the tag. Replies with an error if it is wrong.
 static bool check_password(SimTag* tag, const uint8_t* cmd, bool* open) {
     static const uint8_t none[4];
     const uint8_t* pwd = uhf_tag_get_access_pwd(&tag->tag);
     if(!pwd) pwd = none;
-    *open = !tag->locked || !memcmp(cmd + 5, pwd, 4);
+    // without a password, a tag is open to everyone
+    *open = !memcmp(cmd + 5, pwd, 4);
     if(!memcmp(cmd + 5, none, 4)) return true;
     if(!memcmp(cmd + 5, pwd, 4) && sim_random(100) >= tag->garbled / 4) return true;
     reply_error(0x16, tag, ANSWER_MS);
@@ -280,7 +305,10 @@ static void read_memory(const uint8_t* cmd) {
         memory[17] = tag->sensor_code & 0xFF;
         memory_size = 18;
     }
-    if(bank == RFUBank && (tag->rfu_unreadable || !open)) {
+    uint8_t lock = get_lock(tag, bank, address);
+    if(bank == RFUBank && size > 4 && address < 4) lock |= get_lock(tag, bank, 4);
+    if(bank == RFUBank &&
+       (tag->rfu_unreadable || lock == 3 || ((tag->locked || lock & 2) && !open))) {
         reply_error(0xA4, tag, ANSWER_MS);
         return;
     }
@@ -316,7 +344,9 @@ static void write_memory(const uint8_t* cmd) {
         reply_error(0xB3, tag, ANSWER_MS);
         return;
     }
-    if((bank == TIDBank && tag->tid_locked) || !open) {
+    uint8_t lock = get_lock(tag, bank, address);
+    if(bank == RFUBank && size > 4 && address < 4) lock |= get_lock(tag, bank, 4);
+    if((bank == TIDBank && tag->tid_locked) || lock == 3 || ((tag->locked || lock & 2) && !open)) {
         reply_error(0xB4, tag, ANSWER_MS);
         return;
     }
@@ -325,7 +355,10 @@ static void write_memory(const uint8_t* cmd) {
         return;
     }
     tag->writes++;
-    if(bank == EPCBank && !tag->epc_ignores_writes) {
+    if(memcmp(memory + address, cmd + 14, size)) tag->changes++;
+    if(bank == EPCBank && address) {
+        assert(!memcmp(memory + address, cmd + 14, size)); // only for a check
+    } else if(bank == EPCBank && !tag->epc_ignores_writes) {
         assert(address == 0);
         UHFEpc* epc = &tag->tag.epc;
         if(tag->dies_after) {
@@ -341,8 +374,8 @@ static void write_memory(const uint8_t* cmd) {
             reply_error(0x10, NULL, ANSWER_MS);
             return;
         }
-        epc->pc = cmd[16] << 8 | cmd[17];
-        if(tag->tag.user.size) epc->pc |= 0x0400; // UMI: the tag sets this itself
+        epc->pc = (cmd[16] << 8 | cmd[17]) & ~UHF_PC_UMI;
+        if(tag->tag.user.size) epc->pc |= UHF_PC_UMI; // the tag sets this itself
         epc->size = (epc->pc >> 11) * 2;
         memcpy(epc->data, cmd + 18, size - 4);
         memcpy(memory + 2, cmd + 16, size - 2);
@@ -385,6 +418,39 @@ static void kill_tag(const uint8_t* cmd) {
     }
 }
 
+static void lock_memory(const uint8_t* cmd) {
+    SimTag* tag = reach_tag(0x13);
+    if(!tag) return;
+    tag->lock_tries++;
+    bool open;
+    if(!check_password(tag, cmd, &open)) return;
+    if(sim.power < tag->weak_below || sim.channel < tag->first_write_channel) {
+        reply_error(0xCB, tag, ANSWER_MS);
+        return;
+    }
+    uint32_t payload = cmd[9] << 16 | cmd[10] << 8 | cmd[11];
+    uint16_t mask = payload >> 10, action = payload & 0x3FF;
+    assert(mask && !(mask >> 10) && !(action & ~mask));
+    uint16_t forever = tag->locks & 0x155; // those bits never go away, nor does what they keep
+    if(tag->tid_locked) forever |= 1 << 2;
+    uint16_t kept = forever | forever << 1;
+    uint16_t locks = tag->tid_locked ? tag->locks | 3 << 2 : tag->locks;
+    if(!open || ((locks ^ action) & mask & kept)) {
+        reply_error(0xC4, tag, ANSWER_MS);
+        return;
+    }
+    tag->locks = (tag->locks & ~mask) | action;
+    if(tag->lost_write_replies) {
+        tag->lost_write_replies--;
+        reply_error(0x13, NULL, NO_ANSWER_MS(sim.query_q));
+        return;
+    }
+    const UHFEpc* epc = &tag->tag.epc;
+    uint8_t payload_out[4 + UHF_EPC_MAX_BYTES] = {2 + epc->size, epc->pc >> 8, epc->pc & 0xFF};
+    memcpy(payload_out + 3, epc->data, epc->size);
+    reply(1, 0x82, payload_out, 4 + epc->size, ANSWER_MS);
+}
+
 static void reply_info(uint8_t which) {
     static const char* const texts[] = {"M100 26dBm V1.0", "V2.3.5", "MagicRf"};
     uint8_t payload[32] = {which};
@@ -394,6 +460,12 @@ static void reply_info(uint8_t which) {
 
 static void handle(const uint8_t* cmd) {
     uint8_t payload[2] = {0};
+    if(held_size) {
+        memcpy(stream.data, held, held_size);
+        stream.tail = held_size;
+        stream.ready_at = now + 1;
+        held_size = 0;
+    }
     sim.commands++;
     switch(cmd[2]) {
     case 0x03:
@@ -421,12 +493,17 @@ static void handle(const uint8_t* cmd) {
         assert(sim.only_flagged == (sim.query_q == 1));
         reply_ok(0x0E);
         break;
+    case 0x11: {
+        uint32_t baudrate = (cmd[5] << 8 | cmd[6]) * 100;
+        if(baudrate <= sim.max_baudrate) sim.baudrate = baudrate;
+        break;
+    }
     case 0x22:
     case 0x27:
         sim.polled_at_power = sim.power;
         sim.polled_at_q = sim.query_q;
         // an inventory has to find everything, a single poll is for the closest
-        if(sim.query_q != 4) sim.bad_polls++;
+        if(cmd[2] == 0x27 ? sim.query_q < 3 : sim.query_q != 4) sim.bad_polls++;
         if(sim.power > sim.expected_power) sim.bad_polls++;
         sim.polling = cmd[2] == 0x27;
         if(!sim.polling)
@@ -446,6 +523,9 @@ static void handle(const uint8_t* cmd) {
         break;
     case 0x65:
         kill_tag(cmd);
+        break;
+    case 0x82:
+        lock_memory(cmd);
         break;
     case 0xAB:
         sim.channel = cmd[5];
@@ -501,6 +581,8 @@ void uhf_uart_send_wait(UHFUart* uart, const uint8_t* cmd, size_t size) {
 void sim_reset(void) {
     memset(&sim, 0, sizeof(sim));
     sim.baudrate = 115200;
+    sim.max_baudrate = 384000;
+    held_size = 0;
     sim.region = WR_CHINA_900;
     sim.power = 26;
     sim.expected_power = 26;

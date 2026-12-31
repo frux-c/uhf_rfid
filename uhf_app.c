@@ -368,6 +368,11 @@ int32_t uhf_app_main(void* ctx) {
     // enter app
     scene_manager_next_scene(uhf_app->scene_manager, UHFSceneModuleInfo);
     view_dispatcher_run(uhf_app->view_dispatcher);
+    // A module that keeps its power also keeps the baud rate, and other apps don't expect that
+    uhf_worker_stop(uhf_app->worker);
+    if(m100_get_baudrate(uhf_app->worker->module) == UHF_FAST_BAUDRATE) {
+        m100_set_baudrate(uhf_app->worker->module, UHF_UART_DEFAULT_BAUDRATE);
+    }
     // disable 5v pin if enabled by app
     if(is_5v_enabled_by_app) {
         furi_hal_power_disable_otg();

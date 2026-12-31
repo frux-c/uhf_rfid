@@ -4,6 +4,8 @@ enum SubmenuIndex {
     SubmenuIndexSave,
     SubmenuIndexInfo,
     SubmenuIndexWrite,
+    SubmenuIndexCheckWritable,
+    SubmenuIndexLock,
     SubmenuIndexKill,
 };
 
@@ -25,8 +27,16 @@ void uhf_scene_tag_menu_on_enter(void* ctx) {
         submenu, "Write to Tag", SubmenuIndexWrite, uhf_scene_tag_menu_submenu_callback, uhf_app);
 
     uhf_add_tag_menu_items(uhf_app, uhf_scene_tag_menu_submenu_callback);
-    // there is nothing to kill if the tag was made up here
+    // there is no such tag to lock or kill if it was made up here
     if(scene_manager_has_previous_scene(uhf_app->scene_manager, UHFSceneReadTagSuccess)) {
+        submenu_add_item(
+            submenu,
+            "Check Writable",
+            SubmenuIndexCheckWritable,
+            uhf_scene_tag_menu_submenu_callback,
+            uhf_app);
+        submenu_add_item(
+            submenu, "Lock Tag", SubmenuIndexLock, uhf_scene_tag_menu_submenu_callback, uhf_app);
         submenu_add_item(
             submenu, "Kill Tag", SubmenuIndexKill, uhf_scene_tag_menu_submenu_callback, uhf_app);
     }
@@ -54,6 +64,16 @@ bool uhf_scene_tag_menu_on_event(void* ctx, SceneManagerEvent event) {
             consumed = true;
         } else if(event.event == SubmenuIndexWrite) {
             scene_manager_next_scene(uhf_app->scene_manager, UHFSceneWriteTag);
+            consumed = true;
+        } else if(event.event == SubmenuIndexCheckWritable) {
+            scene_manager_next_scene(uhf_app->scene_manager, UHFSceneCheckWritable);
+            consumed = true;
+        } else if(event.event == SubmenuIndexLock) {
+            // the TID of most tags is locked already
+            uhf_app->worker->lock_action = M100LockWithPassword;
+            uhf_app->worker->lock_banks = WRITE_EPC | WRITE_USER | WRITE_RFU;
+            scene_manager_set_scene_state(uhf_app->scene_manager, UHFSceneLock, 0);
+            scene_manager_next_scene(uhf_app->scene_manager, UHFSceneLock);
             consumed = true;
         } else if(event.event == SubmenuIndexKill) {
             // start from the password that was read, if there is one

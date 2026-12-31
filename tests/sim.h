@@ -30,19 +30,22 @@ typedef struct {
     bool rfu_unreadable; // read protected
     bool rfu_end_locked; // says locked past the end of the RFU bank, like the UCODE 9
     bool locked; // writes, and reading the RFU bank, take its access password
+    uint16_t locks; // the same for each part, as set by lock commands: 10 bits of Gen2
     uint16_t sensor_code; // NMV2D: word 8 of the RFU bank; 0 if there is no sensor
     // what the module did to it
-    size_t reads, writes, led_reads, kill_tries;
+    size_t reads, writes, led_reads, kill_tries, lock_tries;
+    size_t changes; // writes that weren't of what was there already
     uint32_t first_read_at;
 } SimTag;
 
-#define SIM_MAX_TAGS 40
+#define SIM_MAX_TAGS 80
 
 typedef struct {
     // the module
     bool missing;
     uint32_t boots_at; // silent before this tick
     uint32_t baudrate;
+    uint32_t max_baudrate; // does nothing when asked for more
     uint8_t region;
     uint16_t power;
     uint8_t query_q;
@@ -55,6 +58,7 @@ typedef struct {
     bool polling;
     // the serial line: percent of the replies that get lost, or arrive with a wrong byte
     uint8_t lost, damaged;
+    bool hold_read; // the next answer to a read comes with the one after it
     uint8_t strays; // percent of the reads that another tag than the selected one answers
     // what the tests look at
     uint16_t polled_at_power; // at the last inventory

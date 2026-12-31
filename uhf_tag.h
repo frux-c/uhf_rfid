@@ -31,6 +31,11 @@ typedef struct {
     uint8_t data[UHF_EPC_MAX_BYTES];
 } UHFEpc;
 
+// PC bits that a tag sets itself, whatever is written there. UMI makes a PC of 3000 one of
+// 3400: there is something in the User bank. XI is for extended protocol control words.
+#define UHF_PC_UMI 0x0400
+#define UHF_PC_XI  0x0200
+
 typedef struct {
     size_t size;
     uint8_t data[UHF_BANK_MAX_BYTES];
