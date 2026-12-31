@@ -31,7 +31,7 @@ void uhf_scene_tag_menu_on_enter(void* ctx) {
     if(scene_manager_has_previous_scene(uhf_app->scene_manager, UHFSceneReadTagSuccess)) {
         submenu_add_item(
             submenu,
-            "Check Writable",
+            "Check What's Writable",
             SubmenuIndexCheckWritable,
             uhf_scene_tag_menu_submenu_callback,
             uhf_app);
