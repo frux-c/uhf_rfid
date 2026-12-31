@@ -21,6 +21,8 @@ typedef struct {
     bool tid_locked; // refuses writes to the TID
     bool tid_ignores_writes; // claims success and changes nothing
     bool epc_ignores_writes;
+    bool keeps_umi; // the UMI bit of its PC is like any other
+    bool accepts_same; // says yes to writes of what is there already, even if locked
     bool kill_reply_lost;
     uint16_t min_write_power; // says no to writes below that
     uint16_t weak_below; // says that it needs more power for writes below that

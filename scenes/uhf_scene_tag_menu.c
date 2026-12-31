@@ -66,7 +66,15 @@ bool uhf_scene_tag_menu_on_event(void* ctx, SceneManagerEvent event) {
             scene_manager_next_scene(uhf_app->scene_manager, UHFSceneWriteTag);
             consumed = true;
         } else if(event.event == SubmenuIndexCheckWritable) {
-            scene_manager_next_scene(uhf_app->scene_manager, UHFSceneCheckWritable);
+            // it changes a bit of the tag for a moment
+            if(uhf_show_message(
+                   uhf_app,
+                   &I_WarningDolphinFlip_45x42,
+                   "Keep It Still",
+                   "Changes a bit,\nputs it back",
+                   "Check")) {
+                scene_manager_next_scene(uhf_app->scene_manager, UHFSceneCheckWritable);
+            }
             consumed = true;
         } else if(event.event == SubmenuIndexLock) {
             // the TID of most tags is locked already

@@ -1466,21 +1466,35 @@ static void check_writable(
     UHFWritable user,
     UHFWritable rfu) {
     SimTag* tag = &sim.tags[0];
+    const UHFTag before = tag->tag;
     CHECK(sim_run(worker, UHFWorkerStateCheckWritable, 60000) == UHFWorkerEventSuccess);
     CHECK(worker->writable[0] == epc);
     CHECK(worker->writable[1] == tid);
     CHECK(worker->writable[2] == user);
     CHECK(worker->writable[3] == rfu);
-    CHECK(!tag->changes && !tag->lock_tries);
+    // whatever it tried, the tag is what it was, except for a UMI bit of its own
+    UHFTag after = tag->tag;
+    if(!tag->keeps_umi && (after.epc.pc ^ before.epc.pc) == UHF_PC_UMI) after.epc = before.epc;
+    CHECK(!memcmp(&after, &before, sizeof(before)));
+    CHECK(!tag->lock_tries && !worker->not_put_back);
     check_module_restored(worker, 26);
 }
 
-static void test_check_writable(void) {
+static void check_writable_tag(bool accepts_same, bool keeps_umi) {
     const UHFWritable yes = UHFWritableYes, with_pwd = UHFWritableWithPassword,
                       unknown = UHFWritableUnknown, no = UHFWritableNo, none = UHFWritableNoBank;
+    sim_reset();
     SimTag* tag = sim_add_tag(EPC_A, TID_A, USER, "0102 0304 1122 3344");
+    tag->accepts_same = accepts_same;
+    tag->keeps_umi = keeps_umi;
     UHFWorker* worker = reading_worker(tag);
     check_writable(worker, yes, yes, yes, yes);
+    CHECK(tag->changes);
+    tag->lost_write_replies = 3;
+    check_writable(worker, yes, yes, yes, yes);
+    tag->tid_ignores_writes = true;
+    check_writable(worker, yes, no, yes, yes);
+    tag->tid_ignores_writes = false;
     tag->tid_locked = true;
     tag->garbled = 30;
     tag->first_write_channel = 10;
@@ -1500,10 +1514,49 @@ static void test_check_writable(void) {
     // no User memory, and no password that could open anything
     sim.tag_count = 0;
     tag = sim_add_tag(EPC_A, TID_A, "", RFU);
+    tag->accepts_same = accepts_same;
+    tag->keeps_umi = keeps_umi;
     tag->locks = 0x030;
     tag->tid_locked = true;
     check_writable(worker, no, no, none, yes);
     sim_worker_free(worker);
+}
+
+static void test_check_writable(void) {
+    for(int i = 0; i < 4; i++)
+        check_writable_tag(i & 1, i & 2);
+}
+
+static UHFTag stop_before;
+static bool stop_when_changed(UHFWorker* worker) {
+    UNUSED(worker);
+    return memcmp(&sim.tags[0].tag, &stop_before, sizeof(stop_before));
+}
+
+static bool take_away_when_changed(UHFWorker* worker) {
+    if(!stop_when_changed(worker)) return false;
+    sim.tag_count = 0;
+    return true;
+}
+
+// Left halfway: the tag still gets its bit back, or the user is told if it is gone
+static void test_check_writable_stopped(void) {
+    for(int i = 0; i < 3; i++) {
+        sim_reset();
+        SimTag* tag = sim_add_tag(EPC_A, TID_A, USER, RFU);
+        tag->keeps_umi = true;
+        if(i == 2) tag->lost_write_replies = 3;
+        UHFWorker* worker = reading_worker(tag);
+        if(i == 2) tag->garbled = 80;
+        stop_before = tag->tag;
+        sim_watch = i == 1 ? take_away_when_changed : stop_when_changed;
+        CHECK(sim_run(worker, UHFWorkerStateCheckWritable, 60000) == UHFWorkerEventAborted);
+        sim_watch = NULL;
+        CHECK(tag->changes);
+        CHECK(worker->not_put_back == (i == 1));
+        CHECK(!memcmp(&tag->tag, &stop_before, sizeof(stop_before)) == (i != 1));
+        sim_worker_free(worker);
+    }
 }
 
 static void test_kill_reply_lost(void) {
@@ -2082,6 +2135,7 @@ int main(void) {
         TEST(lock_refused),
         TEST(lock_only_the_right_tag),
         TEST(check_writable),
+        TEST(check_writable_stopped),
         TEST(led),
         TEST(temperature),
         TEST(editor),

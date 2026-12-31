@@ -1,6 +1,6 @@
 #include "../uhf_app_i.h"
 
-// Shows which banks of the current tag can be written. Nothing on the tag changes.
+// Shows which banks of the current tag can be written. That changes a bit, and puts it back.
 
 static void uhf_scene_check_writable_worker_callback(UHFWorkerEvent event, void* ctx) {
     UHFApp* uhf_app = ctx;
@@ -41,10 +41,8 @@ static void uhf_scene_check_writable_show(UHFApp* uhf_app) {
     widget_add_string_element(widget, 2, 1, AlignLeft, AlignTop, FontPrimary, "Can Write");
     widget_add_line_element(widget, 0, 12, 127, 12);
     for(size_t i = 0; i < COUNT_OF(banks); i++) {
-        UHFWritable writable = uhf_app->worker->writable[i];
-        // some tags say yes to a new TID and keep the old one
-        const char* text = i == 1 && writable == UHFWritableYes ? "Maybe" : texts[writable];
-        uhf_widget_add_field(widget, 2, 40, 15 + 12 * i, banks[i], text);
+        uhf_widget_add_field(
+            widget, 2, 40, 15 + 12 * i, banks[i], texts[uhf_app->worker->writable[i]]);
     }
     view_dispatcher_switch_to_view(uhf_app->view_dispatcher, UHFViewWidget);
 }
@@ -74,6 +72,16 @@ void uhf_scene_check_writable_on_exit(void* ctx) {
     UHFApp* uhf_app = ctx;
     uhf_worker_stop(uhf_app->worker);
     uhf_blink_stop(uhf_app);
+    if(uhf_app->worker->not_put_back) {
+        uhf_app->worker->not_put_back = false;
+        notification_message(uhf_app->notifications, &sequence_error);
+        uhf_show_message(
+            uhf_app,
+            &I_WarningDolphinFlip_45x42,
+            "Tag Changed",
+            "Write it back:\nWrite to Tag",
+            NULL);
+    }
     popup_reset(uhf_app->popup);
     widget_reset(uhf_app->widget);
 }

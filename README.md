@@ -46,8 +46,8 @@ This repository contains a UHF RFID application developed for FlipperZero, a ver
   - [x] Set Frequency Hopping
   - [x] Set the access password to use for locked tags
   - [x] Set or reset a tag's access and kill passwords (in the editor, then **Write to Tag**)
-  - [x] Lock and unlock banks with the access password, or lock them for good (tested in simulation only)
-  - [x] Check which banks can be written, without changing them (tested in simulation only)
+  - [x] Lock and unlock banks with the access password, or lock them for good (locking for good was tested in simulation only)
+  - [x] Check which banks can be written (changes a bit for a moment, and puts it back)
   - [x] Kill Tag (tested in simulation only)
 - [x] Edit read and saved tags, and create new ones
   - [x] EPC, PC, TID, User, passwords and RFU, with the CRC worked out automatically

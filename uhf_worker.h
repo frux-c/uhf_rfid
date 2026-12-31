@@ -98,6 +98,7 @@ typedef struct UHFWorker {
     uint8_t lock_banks; // WriteMasks
     uint32_t lock_pwd; // the access password of the tag that was locked, 0 for none
     UHFWritable writable[4]; // EPC, TID, User, RFU
+    bool not_put_back; // stopped during UHFWorkerStateCheckWritable, and a bit is still changed
     int16_t temperature; // in tenths of a degree C, from UHFWorkerStateReadTemperature
     void* ctx;
 } UHFWorker;

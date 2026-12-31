@@ -325,6 +325,13 @@ static void read_memory(const uint8_t* cmd) {
     reply(1, 0x39, payload, 3 + epc->size + size, ANSWER_MS);
 }
 
+static void reply_write(const SimTag* tag) {
+    const UHFEpc* epc = &tag->tag.epc;
+    uint8_t payload[4 + UHF_EPC_MAX_BYTES] = {2 + epc->size, epc->pc >> 8, epc->pc & 0xFF};
+    memcpy(payload + 3, epc->data, epc->size);
+    reply(1, 0x49, payload, 4 + epc->size, ANSWER_MS);
+}
+
 static void write_memory(const uint8_t* cmd) {
     uint8_t bank = cmd[9];
     size_t address = (cmd[10] << 8 | cmd[11]) * 2, size = (cmd[12] << 8 | cmd[13]) * 2;
@@ -344,6 +351,11 @@ static void write_memory(const uint8_t* cmd) {
         reply_error(0xB3, tag, ANSWER_MS);
         return;
     }
+    const bool same = address + size <= memory_size && !memcmp(memory + address, cmd + 14, size);
+    if(tag->accepts_same && same) {
+        reply_write(tag);
+        return;
+    }
     uint8_t lock = get_lock(tag, bank, address);
     if(bank == RFUBank && size > 4 && address < 4) lock |= get_lock(tag, bank, 4);
     if((bank == TIDBank && tag->tid_locked) || lock == 3 || ((tag->locked || lock & 2) && !open)) {
@@ -357,7 +369,17 @@ static void write_memory(const uint8_t* cmd) {
     tag->writes++;
     if(memcmp(memory + address, cmd + 14, size)) tag->changes++;
     if(bank == EPCBank && address) {
-        assert(!memcmp(memory + address, cmd + 14, size)); // only for a check
+        assert(address == 2 && size == 2); // the PC, only for a check
+        UHFEpc* epc = &tag->tag.epc;
+        epc->pc = cmd[14] << 8 | cmd[15];
+        if(!tag->keeps_umi) {
+            epc->pc &= ~UHF_PC_UMI;
+            if(tag->tag.user.size) epc->pc |= UHF_PC_UMI;
+        }
+        assert(epc->pc >> 11 == epc->size / 2);
+        memory[2] = epc->pc >> 8;
+        memory[3] = epc->pc & 0xFF;
+        epc->crc = crc16_genibus(memory + 2, 2 + epc->size);
     } else if(bank == EPCBank && !tag->epc_ignores_writes) {
         assert(address == 0);
         UHFEpc* epc = &tag->tag.epc;
@@ -393,10 +415,7 @@ static void write_memory(const uint8_t* cmd) {
         reply_error(0x10, NULL, NO_ANSWER_MS(sim.query_q));
         return;
     }
-    const UHFEpc* epc = &tag->tag.epc;
-    uint8_t payload[4 + UHF_EPC_MAX_BYTES] = {2 + epc->size, epc->pc >> 8, epc->pc & 0xFF};
-    memcpy(payload + 3, epc->data, epc->size);
-    reply(1, 0x49, payload, 4 + epc->size, ANSWER_MS);
+    reply_write(tag);
 }
 
 static void kill_tag(const uint8_t* cmd) {
