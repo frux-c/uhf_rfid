@@ -172,7 +172,8 @@ M100ResponseType m100_write_label_data_storage(
     UHFTag* selected_tag,
     BankType bank,
     uint16_t source_address,
-    uint16_t word_limit);
+    uint16_t word_limit,
+    uint16_t pc_flip); // bits of the PC to write the other way round
 
 // multi-read (inventory)
 /** Start continuous polling; tags then arrive via m100_multi_poll_next. */

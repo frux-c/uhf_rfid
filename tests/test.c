@@ -1785,13 +1785,15 @@ static void check_writable(
     check_module_restored(worker, 26);
 }
 
-static void check_writable_tag(bool accepts_same, bool keeps_umi) {
+static void check_writable_tag(bool accepts_same, bool keeps_umi, bool umi_silent) {
     const UHFWritable yes = UHFWritableYes, with_pwd = UHFWritableWithPassword,
                       unknown = UHFWritableUnknown, no = UHFWritableNo, none = UHFWritableNoBank;
     sim_reset();
     SimTag* tag = sim_add_tag(EPC_A, TID_A, USER, "0102 0304 1122 3344");
     tag->accepts_same = accepts_same;
     tag->keeps_umi = keeps_umi;
+    tag->umi_silent = umi_silent;
+    if(umi_silent) sim_set_pc(tag, 0x3400);
     UHFWorker* worker = reading_worker(tag);
     check_writable(worker, yes, yes, yes, yes);
     CHECK(tag->changes);
@@ -1821,6 +1823,7 @@ static void check_writable_tag(bool accepts_same, bool keeps_umi) {
     tag = sim_add_tag(EPC_A, TID_A, "", RFU);
     tag->accepts_same = accepts_same;
     tag->keeps_umi = keeps_umi;
+    tag->umi_silent = umi_silent;
     tag->locks = 0x030;
     tag->tid_locked = true;
     check_writable(worker, no, no, none, yes);
@@ -1828,8 +1831,8 @@ static void check_writable_tag(bool accepts_same, bool keeps_umi) {
 }
 
 static void test_check_writable(void) {
-    for(int i = 0; i < 4; i++)
-        check_writable_tag(i & 1, i & 2);
+    for(int i = 0; i < 6; i++)
+        check_writable_tag(i & 1, i & 2, i & 4);
 }
 
 static UHFTag stop_before;
@@ -2309,17 +2312,19 @@ static UHFWorker* switching_worker(SimTag* tag) {
 
 static void test_switch_pc(void) {
     static const struct {
-        bool keeps_umi, fixed_umi;
+        bool keeps_umi, fixed_umi, umi_silent;
         uint16_t umi_word;
         const char *user, *user_on, *user_off; // before, and what it has with the bit on and off
     } cases[] = {
-        {true, false, 0, "1234 5678", "1234 5678", "1234 5678"},
-        {true, false, 0, "", "", ""},
-        {false, false, 0x1F00, "0000 5678", "0100 5678", "0000 5678"},
-        {false, false, 0x1F00, "E0AA 5678", "E1AA 5678", "E0AA 5678"},
-        {false, false, 0xFFFF, "0000 5678", "0100 5678", "0000 5678"},
-        {false, true, 0, "0034 5678", NULL, NULL},
-        {false, true, 0, "", NULL, NULL},
+        {true, false, false, 0, "1234 5678", "1234 5678", "1234 5678"},
+        {true, false, false, 0, "", "", ""},
+        {false, false, false, 0x1F00, "0000 5678", "0100 5678", "0000 5678"},
+        {false, false, false, 0x1F00, "E0AA 5678", "E1AA 5678", "E0AA 5678"},
+        {false, false, false, 0xFFFF, "0000 5678", "0100 5678", "0000 5678"},
+        {false, true, false, 0, "0034 5678", NULL, NULL},
+        {false, true, false, 0, "", NULL, NULL},
+        {false, false, true, 0x1F00, "0000 5678", "0100 5678", "0000 5678"},
+        {false, true, true, 0, "", NULL, NULL},
     };
     for(size_t i = 0; i < 3 * COUNT_OF(cases); i++) {
         sim_reset();
@@ -2327,6 +2332,7 @@ static void test_switch_pc(void) {
         SimTag* tag = sim_add_tag(EPC_A, TID_A, cases[c].user, "0102 0304 1122 3344");
         tag->keeps_umi = cases[c].keeps_umi;
         tag->fixed_umi = cases[c].fixed_umi;
+        tag->umi_silent = cases[c].umi_silent;
         tag->umi_word = cases[c].umi_word;
         if(i % 3 == 1) {
             tag->garbled = 30;
@@ -2485,6 +2491,30 @@ static void test_late_pc(void) {
     CHECK(tag->tag.epc.pc == 0x3400 && worker->written_pc == 0x3400);
     CHECK(uhf_worker_get_pc_difference(worker) == UHF_PC_UMI);
     sim_worker_free(worker);
+}
+
+// A Higgs 3 gives no answer to an EPC whose PC has another UMI bit than it shows itself. It still
+// takes the EPC, and then that can be told and fixed.
+static void test_write_silent_umi(void) {
+    for(size_t on = 0; on < 2; on++) {
+        for(size_t by_epc = 0; by_epc < 2; by_epc++) {
+            sim_reset();
+            SimTag* tag = sim_add_tag(
+                EPC_A, by_epc ? "E280 1160 6000" : TID_A, on ? "1234 5678" : "0000 5678", RFU);
+            tag->umi_word = 0x1F00;
+            tag->umi_silent = true;
+            const uint16_t shown = on ? 0x3400 : 0x3000;
+            sim_set_pc(tag, shown);
+            UHFWorker* worker = writing_worker(EPC_B);
+            uhf_tag_set_epc_pc(worker->uhf_tag_wrapper->uhf_tag, shown ^ UHF_PC_UMI);
+            CHECK(sim_run(worker, UHFWorkerStateWriteSingle, 20000) == UHFWorkerEventSuccess);
+            CHECK(HAS_EPC(&tag->tag, EPC_B) && tag->tag.epc.pc == shown);
+            CHECK(uhf_worker_get_pc_difference(worker) == UHF_PC_UMI);
+            CHECK(switch_pc(worker, ~shown & UHF_PC_UMI) == UHFWorkerEventSuccess);
+            CHECK(tag->tag.epc.pc == (shown ^ UHF_PC_UMI));
+            sim_worker_free(worker);
+        }
+    }
 }
 
 // New User data can change the PC of a tag that keeps its EPC, too
@@ -3052,6 +3082,7 @@ int main(void) {
         TEST(switch_pc_stopped_anytime),
         TEST(switch_pc_puts_back_locked),
         TEST(late_pc),
+        TEST(write_silent_umi),
         TEST(user_changes_pc),
         TEST(switch_pc_written),
         TEST(lock_never_taken),

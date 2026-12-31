@@ -24,6 +24,7 @@ typedef struct {
     bool epc_ignores_writes;
     bool keeps_umi; // the UMI bit of its PC is like any other
     bool fixed_umi; // that never changes
+    bool umi_silent; // like a Higgs 3: no answer to a PC with another one, and it changes nothing
     uint16_t umi_word; // it is set if the first User word has any of these; 0: if there is a bank
     uint8_t late_umi; // it takes this many reads of the EPC bank until a new one shows
     uint8_t pending; // how many are left

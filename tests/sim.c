@@ -408,6 +408,13 @@ static void write_memory(const uint8_t* cmd) {
         reply_error(bank == RFUBank && tag->rfu_end_locked ? 0xB4 : 0xB3, tag, ANSWER_MS);
         return;
     }
+    if(bank == EPCBank && tag->umi_silent) {
+        const uint8_t* pc = cmd + (address ? 14 : 16);
+        if((pc[0] << 8 & UHF_PC_UMI) != get_umi(tag, 0)) {
+            reply_error(0x10, tag, ANSWER_MS);
+            return;
+        }
+    }
     tag->writes++;
     if(memcmp(memory + address, cmd + 14, size)) tag->changes++;
     if(bank == EPCBank && address) {

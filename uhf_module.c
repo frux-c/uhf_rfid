@@ -576,12 +576,13 @@ M100ResponseType m100_write_label_data_storage(
     UHFTag* selected_tag,
     BankType bank,
     uint16_t source_address,
-    uint16_t word_limit) {
+    uint16_t word_limit,
+    uint16_t pc_flip) {
     if(bank == EPCBank) {
         // CRC word, PC word, then EPC
         const UHFEpc* epc = &saved_tag->epc;
-        uint16_t crc = uhf_tag_get_epc_crc(selected_tag);
-        uint8_t data[4 + UHF_EPC_MAX_BYTES] = {crc >> 8, crc & 0xFF, epc->pc >> 8, epc->pc & 0xFF};
+        const uint16_t crc = uhf_tag_get_epc_crc(selected_tag), pc = epc->pc ^ pc_flip;
+        uint8_t data[4 + UHF_EPC_MAX_BYTES] = {crc >> 8, crc & 0xFF, pc >> 8, pc & 0xFF};
         memcpy(data + 4, epc->data, epc->size);
         return m100_write_words(module, selected_tag, bank, source_address, data, 4 + epc->size);
     }
