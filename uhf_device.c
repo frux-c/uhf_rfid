@@ -387,12 +387,17 @@ bool uhf_file_select(UHFDevice* dev) {
     FuriString* uhf_app_folder;
     uhf_app_folder = furi_string_alloc_set(STORAGE_APP_DATA_PATH_PREFIX);
 
-    DialogsFileBrowserOptions browser_options;
-    dialog_file_browser_set_basic_options(&browser_options, UHF_APP_EXTENSION, &I_Nfc_10px);
-    browser_options.base_path = STORAGE_APP_DATA_PATH_PREFIX;
+    // Some firmwares have more options than the one the app is built for (select_right on
+    // Momentum), and set them too. Without the room for that, it overwrites the stack.
+    struct {
+        DialogsFileBrowserOptions options;
+        uint32_t more[4];
+    } browser = {0};
+    dialog_file_browser_set_basic_options(&browser.options, UHF_APP_EXTENSION, &I_Nfc_10px);
+    browser.options.base_path = STORAGE_APP_DATA_PATH_PREFIX;
 
     bool res =
-        dialog_file_browser_show(dev->dialogs, dev->load_path, uhf_app_folder, &browser_options);
+        dialog_file_browser_show(dev->dialogs, dev->load_path, uhf_app_folder, &browser.options);
 
     furi_string_free(uhf_app_folder);
     if(res) {
