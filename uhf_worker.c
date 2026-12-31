@@ -56,11 +56,12 @@ static const uint8_t uhf_worker_power_steps[] = {0, 2, 8, 4};
 // Give up on a bank after the tag said no this often. A tag can also say no because its
 // power is too low for writing, so try each level.
 #define UHF_WORKER_WRITE_MAX_REFUSALS (2 * COUNT_OF(uhf_worker_power_steps))
+#define UHF_WORKER_LOCKED_ANSWERS     3 // these are clearer
 // Look whether the write arrived after this many tries without an answer
 #define UHF_WORKER_WRITE_CHECK_MISSES 16
 #define UHF_WORKER_MAX_UNHEARD        2 // of those checks that find the tag, but not the new word
 // The same for a lock, and how often it may turn out not to have worked
-#define UHF_WORKER_LOCK_CHECK_MISSES  4
+#define UHF_WORKER_LOCK_CHECK_MISSES  2
 #define UHF_WORKER_LOCK_MAX_CHECKS    3
 // Tries at the same channel and power after a write worked there
 #define UHF_WORKER_WRITE_RETRIES      2
@@ -1484,7 +1485,11 @@ static M100ResponseType
             keep_link(uhf_worker);
             return status;
         }
-        if(tag_refused(status) && ++refusals >= UHF_WORKER_READ_REFUSALS) return status;
+        if(tag_refused(status)) {
+            keep_link(uhf_worker); // it does hear us
+            if(++refusals >= UHF_WORKER_READ_REFUSALS) return status;
+            continue;
+        }
         if(password_denied(uhf_worker, status, &denials) && !module->access_pwd) return status;
         next_link(uhf_worker);
     }
@@ -1554,7 +1559,7 @@ static M100ResponseType change_word(
     uint16_t word,
     bool* maybe_changed) {
     M100Module* module = uhf_worker->module;
-    size_t refusals = 0, silent = 0, unheard = 0;
+    size_t refusals = 0, locked = 0, silent = 0, unheard = 0;
     uint8_t denials = 0;
     while(!uhf_worker_stopping(uhf_worker)) {
         set_write_link(uhf_worker);
@@ -1568,6 +1573,10 @@ static M100ResponseType change_word(
         if(password_denied(uhf_worker, status, &denials)) {
             if(!module->access_pwd) return status;
             change_write_link(uhf_worker);
+        } else if(status == M100MemoryLocked) {
+            // That isn't about too little power, so there is no need to try others
+            if(++locked >= UHF_WORKER_LOCKED_ANSWERS) return status;
+            keep_write_link(uhf_worker);
         } else if(tag_refused(status)) {
             // The word is there, so whatever reason it gives, it doesn't let us
             if(++refusals >= UHF_WORKER_WRITE_MAX_REFUSALS) return M100MemoryLocked;
@@ -1707,16 +1716,19 @@ static bool lock_bank(UHFWorker* uhf_worker, WriteMask bank) {
             }
             change_write_link(uhf_worker);
         } else {
-            next_write_link(uhf_worker);
-            // A Higgs 3 does what it is told, but the module never hears its answer
+            // A Higgs 3 does what it is told, but the module never hears its answer. So stay here,
+            // and only look for a better channel if the lock turns out not to have worked. Then
+            // try it more often, as looking takes a lot longer than that.
             silent = status == M100LowPower ? 0 : silent + 1;
-            if(silent < UHF_WORKER_LOCK_CHECK_MISSES) continue;
+            if(!silent || checks) next_write_link(uhf_worker);
+            if(silent < (size_t)UHF_WORKER_LOCK_CHECK_MISSES << 2 * checks) continue;
             silent = 0;
             uhf_worker->denials = 0;
             const bool done = is_lock_done(uhf_worker, bank);
             if(uhf_worker_stopping(uhf_worker)) return false;
             if(!done && ++checks < UHF_WORKER_LOCK_MAX_CHECKS) continue;
             if(done) {
+                keep_write_link(uhf_worker);
                 uhf_worker->written |= bank;
             } else {
                 uhf_worker->refused |= bank;
