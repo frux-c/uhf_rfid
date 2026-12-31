@@ -100,7 +100,8 @@ typedef struct UHFWorker {
     uint8_t written; // banks that now hold the new data
     uint8_t refused; // banks that the tag didn't take
     uint8_t too_big; // those of them that it has no room for
-    uint16_t written_pc; // what the tag shows after its EPC was written, 0 if that isn't known
+    uint16_t written_pc; // what the tag shows after a write, 0 if that isn't known
+    UHFEpc written_epc; // its EPC, with the PC that it should have
     bool needs_pwd; // another password may get the refused ones written
     uint32_t kill_pwd;
     M100LockAction lock_action;
@@ -125,7 +126,8 @@ void uhf_worker_change_state(UHFWorker* worker, UHFWorkerState state);
 /** Set the tag to read. With from_list, the next read is instant if a multi-read already
  *  read all of it. */
 void uhf_worker_set_target(UHFWorker* worker, const UHFEpc* epc, bool from_list);
-/** The PC bits that differ from the original after a write, because the tag sets them itself. */
+/** The PC bits that differ after a write from the original, or from before if the EPC wasn't
+ *  written, because the tag sets them itself. */
 uint16_t uhf_worker_get_pc_difference(const UHFWorker* worker);
 void uhf_worker_start(
     UHFWorker* uhf_worker,

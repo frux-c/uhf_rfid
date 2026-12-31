@@ -26,7 +26,7 @@ static void uhf_scene_write_tag_success_cat_refused(FuriString* text, const UHFW
 
 static void uhf_scene_write_tag_success_cat_pc(FuriString* text, const UHFWorker* worker) {
     const uint16_t difference = uhf_worker_get_pc_difference(worker);
-    if(!worker->written_pc) {
+    if(!worker->written_pc && worker->written & WRITE_EPC) {
         furi_string_cat(text, "\e#PC not checked\nAnother tag nearby\nhas the same EPC.\n");
     }
     if(!difference) return;
@@ -41,7 +41,7 @@ static void uhf_scene_write_tag_success_cat_pc(FuriString* text, const UHFWorker
         text,
         "\e#PC %04X, not %04X\n%s\nSome readers check it.\n",
         worker->written_pc,
-        uhf_tag_get_epc_pc(worker->uhf_tag_wrapper->uhf_tag),
+        worker->written_epc.pc,
         reason);
 }
 
@@ -76,11 +76,13 @@ void uhf_scene_write_tag_success_on_enter(void* ctx) {
         widget, 2, 13, AlignLeft, AlignTop, FontSecondary, furi_string_get_cstr(temp_str));
     widget_add_line_element(widget, 0, 23, 127, 23);
 
+    furi_string_reset(temp_str);
+    uhf_scene_write_tag_success_cat_refused(temp_str, uhf_app->worker);
+    uhf_scene_write_tag_success_cat_pc(temp_str, uhf_app->worker);
     if(written & WRITE_EPC) {
-        furi_string_reset(temp_str);
-        uhf_scene_write_tag_success_cat_refused(temp_str, uhf_app->worker);
-        uhf_scene_write_tag_success_cat_pc(temp_str, uhf_app->worker);
         uhf_format_hex_words(temp_str, uhf_tag_get_epc(uhf_tag), uhf_tag_get_epc_size(uhf_tag));
+    }
+    if(!furi_string_empty(temp_str)) {
         widget_add_text_scroll_element(
             widget, UHF_HEX_SCROLL_X, 26, UHF_HEX_SCROLL_WIDTH, 22, furi_string_get_cstr(temp_str));
     }

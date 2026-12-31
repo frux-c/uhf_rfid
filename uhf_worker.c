@@ -1096,6 +1096,27 @@ static bool has_twin(UHFWorker* uhf_worker, UHFTag* uhf_tag) {
     return twin;
 }
 
+// See what PC the tag that was just written ends up with. It may work that out from its User bank,
+// and only once its power comes back.
+static uint16_t get_new_pc(UHFWorker* uhf_worker, UHFTag* uhf_tag) {
+    uint16_t pc = 0;
+    uhf_worker->module->access_pwd = 0;
+    if(!select_tag(uhf_worker, uhf_tag)) return 0;
+    for(size_t i = 0; i < UHF_WORKER_NEW_PC_READS && !uhf_worker_stopping(uhf_worker); i++) {
+        const uint8_t* data;
+        size_t size;
+        change_link(uhf_worker); // that also turns the field off for a moment
+        if(m100_read_words(uhf_worker->module, uhf_tag, EPCBank, 1, 1, &data, &size) !=
+           M100SuccessResponse) {
+            continue;
+        }
+        const uint16_t old = pc;
+        pc = data[0] << 8 | data[1];
+        if(pc == old) return pc;
+    }
+    return 0;
+}
+
 UHFWorkerEvent write_single_card(UHFWorker* uhf_worker) {
     UHFTag* from = uhf_worker->uhf_tag_wrapper->uhf_tag;
     UHFTag* des;
@@ -1127,10 +1148,17 @@ UHFWorkerEvent write_single_card(UHFWorker* uhf_worker) {
                                                   UHFWorkerEventFail;
         uhf_worker->written_tid = uhf_worker->written & WRITE_TID ? data->tid : des->tid;
         uhf_tag_free(data);
-        // that may have been the original's, if it is still around
-        if(!(uhf_worker->written & WRITE_EPC) || other_has_epc(uhf_worker, &from->epc)) {
-            uhf_worker->written_pc = 0;
+        uhf_worker->written_epc = uhf_worker->written & WRITE_EPC ? from->epc : des->epc;
+        if(other_has_epc(uhf_worker, &uhf_worker->written_epc)) {
+            uhf_worker->written_pc = 0; // that may have been the original's
+        } else if(uhf_worker->written & (WRITE_EPC | WRITE_USER)) {
+            const UHFEpc old_epc = des->epc;
+            des->epc = uhf_worker->written_epc;
+            const uint16_t new_pc = get_new_pc(uhf_worker, des);
+            if(new_pc || !(uhf_worker->written & WRITE_EPC)) uhf_worker->written_pc = new_pc;
+            des->epc = old_epc;
         }
+        if(uhf_worker_stopping(uhf_worker)) event = UHFWorkerEventAborted;
         // a multi-read may still have the old data
         uhf_tag_list_set_unread(uhf_worker->tag_list, &des->epc);
         uhf_tag_list_set_unread(uhf_worker->tag_list, &from->epc);
@@ -1509,7 +1537,7 @@ static UHFWorkerEvent switch_umi_word(UHFWorker* uhf_worker, uint32_t pwd, UHFEp
 // Have the tag that was just written show the UMI bit that we want in its PC, like a
 // PC of 3400 instead of 3000. A few tags keep the bit as it is written. Most work it out from
 // their User bank, and with some it never changes.
-static UHFWorkerEvent switch_pc(UHFWorker* uhf_worker) {
+static UHFWorkerEvent switch_current_pc(UHFWorker* uhf_worker) {
     uhf_worker->not_put_back = uhf_worker->maybe_switched = false;
     uhf_worker->old_user_word = uhf_worker->new_user_word = 0;
     UHFTag* current = uhf_worker->uhf_tag_wrapper->uhf_tag;
@@ -1550,6 +1578,16 @@ static UHFWorkerEvent switch_pc(UHFWorker* uhf_worker) {
     uhf_worker->written_pc = epc.pc;
     uhf_tag_list_set_unread(uhf_worker->tag_list, &epc); // a multi-read may have the old data
     return UHFWorkerEventSuccess;
+}
+
+static UHFWorkerEvent switch_pc(UHFWorker* uhf_worker) {
+    // a tag without a new EPC still answers to its own
+    UHFTag* current = uhf_worker->uhf_tag_wrapper->uhf_tag;
+    const UHFEpc epc = current->epc;
+    current->epc = uhf_worker->written_epc;
+    const UHFWorkerEvent event = switch_current_pc(uhf_worker);
+    current->epc = epc;
+    return event;
 }
 
 // Reading word 4 of the RFU bank lights the LED of some Kiloway tags, so keep doing that.
@@ -1753,8 +1791,7 @@ void uhf_worker_set_target(UHFWorker* worker, const UHFEpc* epc, bool from_list)
 
 uint16_t uhf_worker_get_pc_difference(const UHFWorker* worker) {
     if(!worker->written_pc) return 0;
-    const uint16_t pc = uhf_tag_get_epc_pc(worker->uhf_tag_wrapper->uhf_tag);
-    return (worker->written_pc ^ pc) & (UHF_PC_UMI | UHF_PC_XI);
+    return (worker->written_pc ^ worker->written_epc.pc) & (UHF_PC_UMI | UHF_PC_XI);
 }
 
 void uhf_worker_start(

@@ -4,13 +4,12 @@
 // 3000
 
 static uint16_t uhf_scene_switch_pc_get_new(UHFApp* uhf_app) {
-    const uint16_t pc = uhf_tag_get_epc_pc(uhf_app->uhf_device->uhf_tag_wrapper->uhf_tag);
-    return (pc & ~UHF_PC_UMI) | uhf_app->worker->wanted_umi;
+    return (uhf_app->worker->written_epc.pc & ~UHF_PC_UMI) | uhf_app->worker->wanted_umi;
 }
 
 void uhf_open_switch_pc(UHFApp* uhf_app) {
     UHFWorker* worker = uhf_app->worker;
-    worker->wanted_umi = uhf_tag_get_epc_pc(worker->uhf_tag_wrapper->uhf_tag) & UHF_PC_UMI;
+    worker->wanted_umi = worker->written_epc.pc & UHF_PC_UMI;
     char header[24];
     snprintf(
         header,

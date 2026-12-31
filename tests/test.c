@@ -2160,6 +2160,7 @@ static UHFWorkerEvent switch_pc(UHFWorker* worker, uint16_t umi) {
 static UHFWorker* switching_worker(SimTag* tag) {
     UHFWorker* worker = reading_worker(tag);
     worker->written_tid = tag->tag.tid;
+    worker->written_epc = tag->tag.epc;
     return worker;
 }
 
@@ -2329,6 +2330,46 @@ static void test_switch_pc_puts_back_locked(void) {
     }
 }
 
+// Some tags show their new PC only after a while, when the EPC was checked already
+static void test_late_pc(void) {
+    SimTag* tag = sim_add_tag(EPC_A, TID_A, "0000 0000", RFU);
+    tag->umi_word = 0xFFFF;
+    UHFWorker* worker = writing_worker(EPC_B);
+    set_bank(&worker->uhf_tag_wrapper->uhf_tag->user, "1234 5678");
+    m100_enable_write_mask(worker->module, WRITE_USER);
+    tag->late_umi = 2;
+    CHECK(sim_run(worker, UHFWorkerStateWriteSingle, 20000) == UHFWorkerEventSuccess);
+    CHECK(tag->tag.epc.pc == 0x3400 && worker->written_pc == 0x3400);
+    CHECK(uhf_worker_get_pc_difference(worker) == UHF_PC_UMI);
+    sim_worker_free(worker);
+}
+
+// New User data can change the PC of a tag that keeps its EPC, too
+static void test_user_changes_pc(void) {
+    for(size_t on = 0; on < 2; on++) {
+        sim.tag_count = 0;
+        const char* const users[] = {"0000 5678", "1234 5678"};
+        SimTag* tag = sim_add_tag(EPC_A, TID_A, users[!on], RFU);
+        tag->umi_word = 0x1F00;
+        const uint16_t before = on ? 0x3000 : 0x3400;
+        sim_set_pc(tag, before);
+        UHFWorker* worker = writing_worker(EPC_B);
+        uhf_tag_set_epc_pc(worker->uhf_tag_wrapper->uhf_tag, 0x3000);
+        const UHFEpc source = worker->uhf_tag_wrapper->uhf_tag->epc;
+        set_bank(&worker->uhf_tag_wrapper->uhf_tag->user, users[on]);
+        m100_disable_write_mask(worker->module, WRITE_EPC);
+        m100_enable_write_mask(worker->module, WRITE_USER);
+        CHECK(sim_run(worker, UHFWorkerStateWriteSingle, 20000) == UHFWorkerEventSuccess);
+        CHECK(HAS_EPC(&tag->tag, EPC_A) && tag->tag.epc.pc == (before ^ UHF_PC_UMI));
+        CHECK(uhf_worker_get_pc_difference(worker) == UHF_PC_UMI);
+        CHECK(worker->written_epc.pc == before);
+        CHECK(switch_pc(worker, before & UHF_PC_UMI) == UHFWorkerEventSuccess);
+        CHECK(tag->tag.epc.pc == before && !uhf_worker_get_pc_difference(worker));
+        CHECK(!memcmp(&worker->uhf_tag_wrapper->uhf_tag->epc, &source, sizeof(source)));
+        sim_worker_free(worker);
+    }
+}
+
 // After writing a copy, it is the copy that gets the original's PC
 static void test_switch_pc_written(void) {
     SimTag* tag = sim_add_tag(EPC_A, TID_A, "0000 0000", RFU);
@@ -2434,7 +2475,7 @@ static void test_lock_tag_gone(void) {
 static void test_switch_pc_written_unknown(void) {
     SimTag* tag = sim_add_tag(EPC_A, TID_A, "", RFU);
     tag->keeps_umi = true;
-    UHFWorker* worker = reading_worker(tag);
+    UHFWorker* worker = switching_worker(tag);
     worker->written_tid.size = 0;
     worker->wanted_umi = UHF_PC_UMI;
     CHECK(sim_run(worker, UHFWorkerStateSwitchPc, 60000) == UHFWorkerEventNoAnswer);
@@ -2693,6 +2734,8 @@ int main(void) {
         TEST(switch_pc_stopped),
         TEST(switch_pc_stopped_anytime),
         TEST(switch_pc_puts_back_locked),
+        TEST(late_pc),
+        TEST(user_changes_pc),
         TEST(switch_pc_written),
         TEST(lock_never_taken),
         TEST(switch_pc_stopped_unheard),
