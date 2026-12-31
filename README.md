@@ -47,7 +47,7 @@ This repository contains a UHF RFID application developed for FlipperZero, a ver
   - [x] Set the access password to use for locked tags
   - [x] Set or reset a tag's access and kill passwords (in the editor, then **Write to Tag**)
   - [x] Lock and unlock banks with the access password, or do either for good (that was tested in simulation only)
-  - [x] Switch the PC of a tag between 3000 and 3400, or the same at other EPC lengths. Tags that don't take that directly get another first User word
+  - [x] Switch the PC of a tag between 3000 and 3400, or the same at other EPC lengths. Tags that don't take that directly get another first User word, and some can't be changed at all
   - [x] Check which banks can be written (changes a bit for a moment, and puts it back)
   - [x] Kill Tag (tested in simulation only)
 - [x] Edit read and saved tags, and create new ones

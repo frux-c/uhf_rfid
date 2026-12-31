@@ -101,7 +101,7 @@ static void
     frame[5 + size] = checksum(frame + 1, 4 + size);
     frame[6 + size] = 0x7E;
     if(sim_random(100) < sim.damaged) frame[sim_random(size + 7)] ^= 1 << sim_random(8);
-    if(sim.hold_read && command == 0x39) {
+    if(sim.hold_read && (command == 0x39 || command == 0x82)) {
         sim.hold_read = false;
         memcpy(held, frame, held_size = size + 7);
         return;
@@ -295,6 +295,7 @@ static void read_memory(const uint8_t* cmd) {
     if(tag && sim_random(100) < sim.strays) tag = &sim.tags[sim_random(sim.tag_count)];
     if(!tag) return;
     if(!tag->reads++) tag->first_read_at = now;
+    if(bank == EPCBank && tag->pending && !--tag->pending) sim_set_pc(tag, tag->pending_pc);
     bool open;
     if(!check_password(tag, cmd, &open)) return;
     uint8_t memory[4 + UHF_BANK_MAX_BYTES];
@@ -351,7 +352,13 @@ void sim_set_pc(SimTag* tag, uint16_t pc) {
 }
 
 static void write_pc(SimTag* tag, uint16_t pc) {
-    sim_set_pc(tag, (pc & ~UHF_PC_UMI) | get_umi(tag, pc));
+    const uint16_t shown = (pc & ~UHF_PC_UMI) | get_umi(tag, pc);
+    if(tag->late_umi && shown != tag->tag.epc.pc) {
+        tag->pending = tag->late_umi;
+        tag->pending_pc = shown;
+    } else {
+        sim_set_pc(tag, shown);
+    }
 }
 
 static void write_memory(const uint8_t* cmd) {

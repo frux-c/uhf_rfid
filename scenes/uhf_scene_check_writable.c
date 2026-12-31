@@ -2,17 +2,6 @@
 
 // Shows which banks of the current tag can be written. That changes a bit, and puts it back.
 
-static void uhf_scene_check_writable_worker_callback(UHFWorkerEvent event, void* ctx) {
-    UHFApp* uhf_app = ctx;
-    if(event == UHFWorkerEventAborted) return;
-    view_dispatcher_send_custom_event(
-        uhf_app->view_dispatcher,
-        event == UHFWorkerEventSuccess  ? UHFCustomEventWorkerExit :
-        event == UHFWorkerEventManyTags ? UHFCustomEventWorkerManyTags :
-        event == UHFWorkerEventNoAnswer ? UHFCustomEventWorkerNoAnswer :
-                                          UHFCustomEventWorkerFail);
-}
-
 void uhf_scene_check_writable_on_enter(void* ctx) {
     UHFApp* uhf_app = ctx;
     Popup* popup = uhf_app->popup;
@@ -20,10 +9,7 @@ void uhf_scene_check_writable_on_enter(void* ctx) {
     popup_set_icon(popup, 0, 3, &I_RFIDDolphinSend_97x61);
     view_dispatcher_switch_to_view(uhf_app->view_dispatcher, UHFViewPopup);
     uhf_worker_start(
-        uhf_app->worker,
-        UHFWorkerStateCheckWritable,
-        uhf_scene_check_writable_worker_callback,
-        uhf_app);
+        uhf_app->worker, UHFWorkerStateCheckWritable, uhf_worker_event_callback, uhf_app);
     uhf_blink_start(uhf_app);
 }
 
@@ -62,14 +48,7 @@ bool uhf_scene_check_writable_on_event(void* ctx, SceneManagerEvent event) {
         return true;
     }
     notification_message(uhf_app->notifications, &sequence_error);
-    if(event.event == UHFCustomEventWorkerManyTags) {
-        uhf_show_message(
-            uhf_app, &I_WarningDolphinFlip_45x42, "Several Tags", "Move the\nothers away", NULL);
-    } else if(event.event == UHFCustomEventWorkerNoAnswer) {
-        uhf_show_message(uhf_app, &I_DolphinCry_49x54, "No Answer", "Move closer", NULL);
-    } else {
-        uhf_show_message(uhf_app, &I_DolphinMad_66x47, "Wrong Tag", "Read it\nagain", NULL);
-    }
+    uhf_show_worker_error(uhf_app, event.event);
     return scene_manager_previous_scene(uhf_app->scene_manager);
 }
 

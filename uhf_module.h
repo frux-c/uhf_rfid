@@ -53,7 +53,8 @@ typedef struct {
     uint16_t write_mask;
     uint8_t query_q; // see m100_set_query_q
     uint32_t access_pwd; // the one to use on the current tag, 0 for none
-    bool read_unanswered; // the answer to the last read may still come
+    bool match_pc; // only take answers to reads from a tag with the right PC, too
+    uint8_t unanswered; // a read or lock command (its code) whose answer may still come
     bool freq_hopping; // the user's choice
     uint8_t channel; // see m100_set_channel
     UHFUart* uart;

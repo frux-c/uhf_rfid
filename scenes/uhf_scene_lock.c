@@ -4,14 +4,8 @@
 
 enum {
     UHFLockItemAction,
+    UHFLockItemForever,
     UHFLockItemFirstBank,
-};
-
-static const char* const uhf_scene_lock_actions[] = {
-    [M100LockWithPassword] = "Lock",
-    [M100LockOpen] = "Unlock",
-    [M100LockForever] = "Lock Forever",
-    [M100LockOpenForever] = "Unlock Forever",
 };
 
 static const struct {
@@ -24,20 +18,41 @@ static const struct {
     {"Passwords", WRITE_RFU},
 };
 
-static void uhf_scene_lock_show_action(VariableItem* item, const UHFWorker* worker) {
-    variable_item_set_current_value_index(item, worker->lock_action);
-    variable_item_set_current_value_text(item, uhf_scene_lock_actions[worker->lock_action]);
+static bool uhf_scene_lock_unlocks(const UHFWorker* worker) {
+    return worker->lock_action == M100LockOpen || worker->lock_action == M100LockOpenForever;
 }
 
-static void uhf_scene_lock_show_bank(VariableItem* item, bool chosen) {
+static bool uhf_scene_lock_is_forever(const UHFWorker* worker) {
+    return worker->lock_action == M100LockForever || worker->lock_action == M100LockOpenForever;
+}
+
+static void uhf_scene_lock_choose(UHFWorker* worker, bool unlock, bool forever) {
+    worker->lock_action = unlock ? (forever ? M100LockOpenForever : M100LockOpen) :
+                                   (forever ? M100LockForever : M100LockWithPassword);
+}
+
+static void uhf_scene_lock_show_action(VariableItem* item, bool unlock) {
+    variable_item_set_current_value_index(item, unlock);
+    variable_item_set_current_value_text(item, unlock ? "Unlock" : "Lock");
+}
+
+static void uhf_scene_lock_show_yes(VariableItem* item, bool chosen) {
     variable_item_set_current_value_index(item, chosen);
     variable_item_set_current_value_text(item, chosen ? "Yes" : "No");
 }
 
 static void uhf_scene_lock_set_action(VariableItem* item) {
     UHFApp* uhf_app = variable_item_get_context(item);
-    uhf_app->worker->lock_action = variable_item_get_current_value_index(item);
-    uhf_scene_lock_show_action(item, uhf_app->worker);
+    const bool unlock = variable_item_get_current_value_index(item);
+    uhf_scene_lock_choose(uhf_app->worker, unlock, uhf_scene_lock_is_forever(uhf_app->worker));
+    uhf_scene_lock_show_action(item, unlock);
+}
+
+static void uhf_scene_lock_set_forever(VariableItem* item) {
+    UHFApp* uhf_app = variable_item_get_context(item);
+    const bool forever = variable_item_get_current_value_index(item);
+    uhf_scene_lock_choose(uhf_app->worker, uhf_scene_lock_unlocks(uhf_app->worker), forever);
+    uhf_scene_lock_show_yes(item, forever);
 }
 
 static void uhf_scene_lock_set_bank(VariableItem* item) {
@@ -50,7 +65,7 @@ static void uhf_scene_lock_set_bank(VariableItem* item) {
     } else {
         uhf_app->worker->lock_banks &= ~mask;
     }
-    uhf_scene_lock_show_bank(item, chosen);
+    uhf_scene_lock_show_yes(item, chosen);
 }
 
 static void uhf_scene_lock_enter_callback(void* ctx, uint32_t index) {
@@ -61,13 +76,15 @@ static void uhf_scene_lock_enter_callback(void* ctx, uint32_t index) {
 void uhf_scene_lock_on_enter(void* ctx) {
     UHFApp* uhf_app = ctx;
     VariableItemList* list = uhf_app->variable_item_list;
-    VariableItem* item = variable_item_list_add(
-        list, "Action", COUNT_OF(uhf_scene_lock_actions), uhf_scene_lock_set_action, uhf_app);
-    uhf_scene_lock_show_action(item, uhf_app->worker);
+    VariableItem* item =
+        variable_item_list_add(list, "Action", 2, uhf_scene_lock_set_action, uhf_app);
+    uhf_scene_lock_show_action(item, uhf_scene_lock_unlocks(uhf_app->worker));
+    item = variable_item_list_add(list, "Forever", 2, uhf_scene_lock_set_forever, uhf_app);
+    uhf_scene_lock_show_yes(item, uhf_scene_lock_is_forever(uhf_app->worker));
     for(size_t i = 0; i < COUNT_OF(uhf_scene_lock_banks); i++) {
         item = variable_item_list_add(
             list, uhf_scene_lock_banks[i].label, 2, uhf_scene_lock_set_bank, uhf_app);
-        uhf_scene_lock_show_bank(item, uhf_app->worker->lock_banks & uhf_scene_lock_banks[i].mask);
+        uhf_scene_lock_show_yes(item, uhf_app->worker->lock_banks & uhf_scene_lock_banks[i].mask);
     }
     variable_item_list_add(list, "Start", 1, NULL, uhf_app);
     variable_item_list_set_enter_callback(list, uhf_scene_lock_enter_callback, uhf_app);
@@ -87,14 +104,14 @@ bool uhf_scene_lock_on_event(void* ctx, SceneManagerEvent event) {
         notification_message(uhf_app->notifications, &sequence_error);
         return true;
     }
-    const M100LockAction action = uhf_app->worker->lock_action;
-    const bool lock = action == M100LockForever;
-    if((lock || action == M100LockOpenForever) && !uhf_show_message(
-                                                      uhf_app,
-                                                      &I_WarningDolphinFlip_45x42,
-                                                      lock ? "Lock Forever?" : "Unlock\nForever?",
-                                                      "Nobody can\nundo this",
-                                                      lock ? "Lock" : "Unlock")) {
+    const bool unlock = uhf_scene_lock_unlocks(uhf_app->worker);
+    if(uhf_scene_lock_is_forever(uhf_app->worker) &&
+       !uhf_show_message(
+           uhf_app,
+           &I_WarningDolphinFlip_45x42,
+           unlock ? "Unlock\nForever?" : "Lock Forever?",
+           "Nobody can\nundo this",
+           unlock ? "Unlock" : "Lock")) {
         return true;
     }
     scene_manager_set_scene_state(uhf_app->scene_manager, UHFSceneLockTag, UHFWriteStepWrite);

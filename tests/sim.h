@@ -24,6 +24,9 @@ typedef struct {
     bool keeps_umi; // the UMI bit of its PC is like any other
     bool fixed_umi; // that never changes
     uint16_t umi_word; // it is set if the first User word has any of these; 0: if there is a bank
+    uint8_t late_umi; // it takes this many reads of the EPC bank until a new one shows
+    uint8_t pending; // how many are left
+    uint16_t pending_pc;
     bool accepts_same; // says yes to writes of what is there already, even if locked
     bool kill_reply_lost;
     uint16_t min_write_power; // says no to writes below that
@@ -62,7 +65,7 @@ typedef struct {
     bool polling;
     // the serial line: percent of the replies that get lost, or arrive with a wrong byte
     uint8_t lost, damaged;
-    bool hold_read; // the next answer to a read comes with the one after it
+    bool hold_read; // the next answer to a read or lock comes with the one after it
     uint8_t strays; // percent of the reads that another tag than the selected one answers
     // what the tests look at
     uint16_t polled_at_power; // at the last inventory

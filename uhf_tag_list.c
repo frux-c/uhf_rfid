@@ -52,6 +52,15 @@ static UHFTagListEntry* uhf_tag_list_lookup(UHFTagList* list, const UHFEpc* epc)
     return NULL;
 }
 
+// The caller holds the mutex
+static void uhf_tag_list_forget_banks(UHFTagList* list, UHFTagListEntry* entry) {
+    UHFTagListBanks** banks = &list->banks[entry - list->entries];
+    entry->read = (UHFTagListReadState){0};
+    entry->has_tid = false;
+    if(*banks) free(*banks);
+    *banks = NULL;
+}
+
 UHFTagListResult
     uhf_tag_list_add(UHFTagList* list, const UHFEpc* epc, int8_t rssi, const UHFLink* link) {
     UHFTagListResult result = UHFTagListFull;
@@ -66,7 +75,12 @@ UHFTagListResult
             entry->rssi = rssi;
             entry->read.backoff = 0; // it moved, so reading it may work now
         }
-        entry->epc = *epc; // the PC may be another one now
+        if(entry->epc.pc != epc->pc) {
+            // its User data changed, or it is another tag with the same EPC
+            uhf_tag_list_forget_banks(list, entry);
+            entry->answered_at = 0;
+            entry->epc = *epc;
+        }
         entry->last_seen = furi_get_tick();
         if(entry->count < UINT16_MAX) entry->count++;
         entry->read.link = *link; // it answers there
@@ -187,7 +201,8 @@ bool uhf_tag_list_next_to_read(UHFTagList* list, size_t* index) {
         } else if(best && entry->read.banks_done != best->read.banks_done) {
             better = entry->read.banks_done < best->read.banks_done;
         } else if(best) {
-            better = entry->rssi > best->rssi;
+            // the one heard last most likely still answers
+            better = now - entry->last_seen < now - best->last_seen;
         }
         if(!better) continue;
         best_answering = answering;
@@ -251,11 +266,7 @@ void uhf_tag_list_set_unread(UHFTagList* list, const UHFEpc* epc) {
     furi_check(furi_mutex_acquire(list->mutex, FuriWaitForever) == FuriStatusOk);
     UHFTagListEntry* entry = uhf_tag_list_lookup(list, epc);
     if(entry) {
-        size_t index = entry - list->entries;
-        entry->read = (UHFTagListReadState){0};
-        entry->has_tid = false;
-        if(list->banks[index]) free(list->banks[index]);
-        list->banks[index] = NULL;
+        uhf_tag_list_forget_banks(list, entry);
     }
     furi_mutex_release(list->mutex);
 }

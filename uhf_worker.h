@@ -37,6 +37,8 @@ typedef enum {
     UHFWorkerEventNoAnswer, // the tag was there, but stopped answering
     UHFWorkerEventLocked, // the tag wants an access password, or another one
     UHFWorkerEventNoPassword, // the tag has none, so locking it would protect nothing
+    UHFWorkerEventSamePc, // the tag just written has the PC already, or this is the original
+    UHFWorkerEventWrongTag, // not the current one, or a copy of it. Nothing was changed.
 } UHFWorkerEvent;
 
 // Whether a tag lets a bank be written
@@ -51,6 +53,7 @@ typedef enum {
 typedef void (*UHFWorkerCallback)(UHFWorkerEvent event, void* ctx);
 
 #define UHF_WORKER_NEAR_TAGS_MAX 16
+#define UHF_WORKER_CHIP_ID_BYTES 4
 
 // A tag heard while looking which one to read or write
 typedef struct {
@@ -84,6 +87,11 @@ typedef struct UHFWorker {
     uint8_t write_tries;
     bool hop_down; // which way to go to the next channel
     uint8_t bank_hints[UHF_TAG_LIST_BANKS]; // length in words of the last bank of each kind
+    // The same for the User bank by chip, which is what the TID starts with
+    struct {
+        uint8_t id[UHF_WORKER_CHIP_ID_BYTES];
+        uint8_t words;
+    } user_hints[4];
     uint32_t access_pwd; // tried on every tag, 0 for none
     uint8_t denials; // times in a row the current tag denied it
     bool tried_new_pwd; // the access password that is being written was tried, too
@@ -97,13 +105,16 @@ typedef struct UHFWorker {
     uint32_t kill_pwd;
     M100LockAction lock_action;
     uint8_t lock_banks; // WriteMasks
+    uint8_t lock_tried; // WriteMasks of banks that may have another lock now
     uint32_t lock_pwd; // the access password of the tag that was locked, 0 for none
     UHFWritable writable[4]; // EPC, TID, User, RFU
-    bool not_put_back; // stopped while trying something out, and the tag is still changed
+    bool not_put_back; // stopped while trying something out, and this word is still changed
+    BankType changed_bank;
+    uint16_t changed_address, changed_from;
     uint16_t wanted_umi; // UHF_PC_UMI or 0
-    bool wrong_tag; // it was another one, or a copy of it
     bool switch_written; // switch the tag that was just written instead of the current one
     UHFBank written_tid; // what that one has now
+    bool maybe_switched; // the tag may show another PC now. The scene turns it off once told.
     uint16_t old_user_word, new_user_word; // the first one, if switching the PC changed it
     int16_t temperature; // in tenths of a degree C, from UHFWorkerStateReadTemperature
     void* ctx;

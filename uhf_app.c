@@ -342,12 +342,51 @@ bool uhf_show_message(
     return confirmed;
 }
 
+void uhf_worker_event_callback(UHFWorkerEvent event, void* ctx) {
+    UHFApp* uhf_app = ctx;
+    if(event == UHFWorkerEventAborted) return;
+    view_dispatcher_send_custom_event(
+        uhf_app->view_dispatcher,
+        event == UHFWorkerEventSuccess    ? UHFCustomEventWorkerExit :
+        event == UHFWorkerEventManyTags   ? UHFCustomEventWorkerManyTags :
+        event == UHFWorkerEventNoAnswer   ? UHFCustomEventWorkerNoAnswer :
+        event == UHFWorkerEventLocked     ? UHFCustomEventWorkerLocked :
+        event == UHFWorkerEventNoPassword ? UHFCustomEventWorkerNoPassword :
+        event == UHFWorkerEventSamePc     ? UHFCustomEventWorkerSamePc :
+        event == UHFWorkerEventWrongTag   ? UHFCustomEventWorkerWrongTag :
+                                            UHFCustomEventWorkerFail);
+}
+
+bool uhf_show_worker_error(UHFApp* uhf_app, uint32_t event) {
+    if(event == UHFCustomEventWorkerManyTags) {
+        uhf_show_message(
+            uhf_app, &I_WarningDolphinFlip_45x42, "Several Tags", "Move the\nothers away", NULL);
+    } else if(event == UHFCustomEventWorkerNoAnswer) {
+        uhf_show_message(uhf_app, &I_DolphinCry_49x54, "No Answer", "Move closer", NULL);
+    } else if(event == UHFCustomEventWorkerWrongTag) {
+        uhf_show_message(uhf_app, &I_DolphinMad_66x47, "Wrong Tag", "Nothing\nchanged", NULL);
+    } else {
+        return false;
+    }
+    return true;
+}
+
 void uhf_warn_not_put_back(UHFApp* uhf_app) {
-    if(!uhf_app->worker->not_put_back) return;
-    uhf_app->worker->not_put_back = false;
+    UHFWorker* worker = uhf_app->worker;
+    if(!worker->not_put_back) return;
+    worker->not_put_back = false;
+    static const char* const banks[] = {
+        [RFUBank] = "RFU", [EPCBank] = "EPC", [TIDBank] = "TID", [UserBank] = "User"};
+    char text[40];
+    snprintf(
+        text,
+        sizeof(text),
+        "%s word %u\nwas %04X.\nWrite it back",
+        banks[worker->changed_bank],
+        worker->changed_address,
+        worker->changed_from);
     notification_message(uhf_app->notifications, &sequence_error);
-    uhf_show_message(
-        uhf_app, &I_WarningDolphinFlip_45x42, "Tag Changed", "Write it back:\nWrite to Tag", NULL);
+    uhf_show_message(uhf_app, &I_WarningDolphinFlip_45x42, "Tag Changed", text, NULL);
 }
 
 void uhf_show_loading_popup(void* ctx, bool show) {

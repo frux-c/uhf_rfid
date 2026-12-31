@@ -51,6 +51,8 @@ enum UHFCustomEvent {
     UHFCustomEventWorkerLocked,
     UHFCustomEventWorkerNoAnswer,
     UHFCustomEventWorkerNoPassword,
+    UHFCustomEventWorkerSamePc,
+    UHFCustomEventWorkerWrongTag,
     UHFCustomEventTextInputDone,
     UHFCustomEventTagListChanged,
     UHFCustomEventTagListSave,
@@ -187,6 +189,12 @@ bool uhf_show_message(
     const char* header,
     const char* text,
     const char* action);
+
+/** Worker callback for what changes a tag: sends the custom event of the same name, or
+ *  UHFCustomEventWorkerExit for success. */
+void uhf_worker_event_callback(UHFWorkerEvent event, void* ctx);
+/** Show the message for one of those that isn't special to a scene. Returns whether it is. */
+bool uhf_show_worker_error(UHFApp* uhf, uint32_t event);
 
 /** Tell the user if the worker had to leave a tag with a word that isn't the original one. */
 void uhf_warn_not_put_back(UHFApp* uhf);

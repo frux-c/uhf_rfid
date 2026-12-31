@@ -82,18 +82,19 @@ static uint32_t m100_reply_timeout(const M100Module* module, uint8_t command) {
 static M100ResponseType
     setup_and_send_rx(M100Module* module, const uint8_t* cmd, size_t cmd_length) {
     UHFUart* uart = module->uart;
-    const bool is_read = cmd[2] == CMD_READ_LABEL_DATA_STORAGE_AREA.cmd[2];
-    if(is_read && module->read_unanswered) {
-        // The answer to the last read doesn't say what it was for, so it could be taken for
+    const bool answer_is_vague = cmd[2] == CMD_READ_LABEL_DATA_STORAGE_AREA.cmd[2] ||
+                                 cmd[2] == CMD_LOCK_LABEL_DATA_STORE.cmd[2];
+    if(answer_is_vague && module->unanswered == cmd[2]) {
+        // The answer to the last one doesn't say what it was for, so it could be taken for
         // this one's. They come in order: once another command is answered, it is through.
-        module->read_unanswered = false;
-        for(size_t i = 0; i < M100_REPLY_TRIES; i++) {
-            if(setup_and_send_rx(
-                   module, CMD_GET_TRANSMITTING_POWER.cmd, CMD_GET_TRANSMITTING_POWER.length) ==
-               M100SuccessResponse) {
-                break;
-            }
+        const Buffer* buffer = uart->buffer;
+        const M100ResponseType status = setup_and_send_rx(
+            module, CMD_GET_TRANSMITTING_POWER.cmd, CMD_GET_TRANSMITTING_POWER.length);
+        // An error could still be the late answer
+        if(status != M100SuccessResponse || buffer->data[2] != CMD_GET_TRANSMITTING_POWER.cmd[2]) {
+            return M100ValidationFail;
         }
+        module->unanswered = 0;
     }
     const uint32_t timeout = m100_reply_timeout(module, cmd[2]);
     furi_stream_buffer_reset(uart->rx_stream);
@@ -102,7 +103,7 @@ static M100ResponseType
     for(;;) {
         M100ResponseType rp_type = m100_receive_frame(uart, start_tick, timeout);
         if(rp_type != M100SuccessResponse) {
-            module->read_unanswered |= is_read;
+            if(answer_is_vague) module->unanswered = cmd[2];
             return rp_type;
         }
         uint8_t* data = uart->buffer->data;
@@ -132,7 +133,7 @@ static M100ResponseType m100_error_response(Buffer* buffer, UHFTag* uhf_tag) {
     // another tag that answered
     size_t epc_size = uhf_tag_get_epc_size(uhf_tag);
     if(buffer->size > M100_FRAME_OVERHEAD + 1U &&
-       (buffer->data[6] != 2U + epc_size ||
+       (buffer->size < M100_FRAME_OVERHEAD + 4U + epc_size || buffer->data[6] != 2U + epc_size ||
         memcmp(buffer->data + 9, uhf_tag_get_epc(uhf_tag), epc_size) != 0)) {
         return M100ValidationFail;
     }
@@ -447,6 +448,15 @@ M100ResponseType m100_read_words(
     Buffer* buffer = module->uart->buffer;
     uint8_t* data = uhf_buffer_get_data(buffer);
     if(data[2] == M100_CMD_ERROR) {
+        if(module->match_pc && buffer->size >= M100_FRAME_OVERHEAD + 4U &&
+           (uint16_t)(data[7] << 8 | data[8]) != uhf_tag->epc.pc) {
+            return M100ValidationFail;
+        }
+        // A tag's error to something else, like a write that was answered late
+        if(buffer->size > M100_FRAME_OVERHEAD && data[5] >= M100_ERROR_GEN2_READ &&
+           (data[5] & 0xF0) != M100_ERROR_GEN2_READ) {
+            return M100ValidationFail;
+        }
         return m100_error_response(buffer, uhf_tag);
     }
 
@@ -459,7 +469,8 @@ M100ResponseType m100_read_words(
     }
     // the select mask also matches longer EPCs that start the same: make sure that the
     // right tag answered (UL is the length of PC + EPC)
-    if(data[M100_HEADER_SIZE] != 2U + uhf_tag_get_epc_size(uhf_tag) ||
+    if((module->match_pc && (uint16_t)(data[6] << 8 | data[7]) != uhf_tag->epc.pc) ||
+       data[M100_HEADER_SIZE] != 2U + uhf_tag_get_epc_size(uhf_tag) ||
        memcmp(
            data + M100_HEADER_SIZE + 3U,
            uhf_tag_get_epc(uhf_tag),
