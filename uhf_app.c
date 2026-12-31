@@ -331,10 +331,12 @@ bool uhf_show_message(
         dialog_message_set_header(message, header, 6, 28, AlignLeft, AlignCenter);
     }
     // in the corner, or above the button if there is one
-    uint8_t bottom = action ? 52 : 64;
-    uint8_t height = icon_get_height(icon);
-    dialog_message_set_icon(
-        message, icon, 128 - icon_get_width(icon), bottom > height ? bottom - height : 0);
+    if(icon) {
+        uint8_t bottom = action ? 52 : 64;
+        uint8_t height = icon_get_height(icon);
+        dialog_message_set_icon(
+            message, icon, 128 - icon_get_width(icon), bottom > height ? bottom - height : 0);
+    }
     dialog_message_set_buttons(message, "Back", NULL, action);
     bool confirmed = dialog_message_show(uhf_app->uhf_device->dialogs, message) ==
                      DialogMessageButtonRight;

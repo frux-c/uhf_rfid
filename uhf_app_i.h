@@ -180,7 +180,7 @@ void uhf_reset_variable_item_list(UHFApp* uhf);
 DialogMessageButton
     uhf_ask(UHFApp* uhf_app, const char* question, const char* left, const char* right);
 
-/** Show a message with a dolphin on the right, and wait for a button. Next to it is room for
+/** Show a message with a dolphin (or NULL) on the right, and wait for a button. Next to it is room for
  *  about 12 characters a line. Without a text (NULL), the header can have two lines.
  *  Returns whether action was chosen (NULL for only a Back button). */
 bool uhf_show_message(
@@ -201,7 +201,7 @@ void uhf_warn_not_put_back(UHFApp* uhf);
 
 /** Ask, then switch the PC of the current tag, or give the tag just written the one of the
  *  original. */
-void uhf_open_switch_pc(UHFApp* uhf, bool written);
+void uhf_open_switch_pc(UHFApp* uhf);
 
 void uhf_show_loading_popup(void* context, bool show);
 

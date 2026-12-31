@@ -63,12 +63,30 @@ void uhf_scene_write_tag_on_enter(void* ctx) {
     uhf_scene_write_tag_start(uhf_app);
 }
 
+static bool uhf_scene_write_tag_has_other_pc(UHFApp* uhf_app) {
+    return uhf_worker_get_pc_difference(uhf_app->worker) & UHF_PC_UMI;
+}
+
+static void uhf_scene_write_tag_show_done(UHFApp* uhf_app) {
+    scene_manager_next_scene(uhf_app->scene_manager, UHFSceneWriteTagSuccess);
+    if(uhf_scene_write_tag_has_other_pc(uhf_app)) uhf_open_switch_pc(uhf_app);
+}
+
+// Even if the tag didn't take everything, its new PC may need fixing
+static bool uhf_scene_write_tag_leave(UHFApp* uhf_app) {
+    if(!uhf_scene_write_tag_has_other_pc(uhf_app)) {
+        return scene_manager_previous_scene(uhf_app->scene_manager);
+    }
+    uhf_scene_write_tag_show_done(uhf_app);
+    return true;
+}
+
 bool uhf_scene_write_tag_on_event(void* ctx, SceneManagerEvent event) {
     UHFApp* uhf_app = ctx;
     bool consumed = false;
     if(event.type != SceneManagerEventTypeCustom) return false;
     if(event.event == UHFCustomEventViewExit) {
-        return scene_manager_previous_scene(uhf_app->scene_manager);
+        return uhf_scene_write_tag_leave(uhf_app);
     }
     if(event.event == UHFCustomEventWorkerLocked) {
         notification_message(uhf_app->notifications, &sequence_error);
@@ -79,12 +97,18 @@ bool uhf_scene_write_tag_on_event(void* ctx, SceneManagerEvent event) {
                had_one ? "Wrong\nPassword" : "Tag Is Locked",
                false,
                had_one ? "Retry" : "Unlock")) {
-            return scene_manager_previous_scene(uhf_app->scene_manager);
+            return uhf_scene_write_tag_leave(uhf_app);
         }
         scene_manager_set_scene_state(
             uhf_app->scene_manager, UHFSceneWriteTag, UHFWriteStepPasswordAsked);
         uhf_app->editor.target = UHFEditUsedPwd;
         scene_manager_next_scene(uhf_app->scene_manager, UHFSceneEditBytes);
+        return true;
+    }
+    if(event.event == UHFCustomEventWorkerFail && uhf_scene_write_tag_has_other_pc(uhf_app)) {
+        // first the PC, as that can be fixed. What wasn't written comes on the last screen.
+        notification_message(uhf_app->notifications, &sequence_semi_success);
+        uhf_scene_write_tag_show_done(uhf_app);
         return true;
     }
     if(event.event == UHFCustomEventWorkerFail && uhf_app->worker->refused == WRITE_TID &&
@@ -93,13 +117,13 @@ bool uhf_scene_write_tag_on_event(void* ctx, SceneManagerEvent event) {
         notification_message(uhf_app->notifications, &sequence_semi_success);
         uhf_show_message(
             uhf_app, &I_DolphinWait_59x54, "TID Is Locked", "The rest was\nwritten", NULL);
-        return scene_manager_previous_scene(uhf_app->scene_manager);
+        return uhf_scene_write_tag_leave(uhf_app);
     }
     if(event.event == UHFCustomEventWorkerExit) {
         // Notify here, not in the success scene, so returning to it stays quiet
         dolphin_deed(DolphinDeedNfcReadSuccess);
         notification_message(uhf_app->notifications, &sequence_success);
-        scene_manager_next_scene(uhf_app->scene_manager, UHFSceneWriteTagSuccess);
+        uhf_scene_write_tag_show_done(uhf_app);
         consumed = true;
     } else if(event.event == UHFCustomEventWorkerFail || event.event == UHFCustomEventWorkerManyTags) {
         bool many = event.event == UHFCustomEventWorkerManyTags;
@@ -122,7 +146,7 @@ bool uhf_scene_write_tag_on_event(void* ctx, SceneManagerEvent event) {
             uhf_scene_write_tag_start(uhf_app);
             consumed = true;
         } else {
-            consumed = scene_manager_previous_scene(uhf_app->scene_manager);
+            consumed = uhf_scene_write_tag_leave(uhf_app);
         }
     }
     return consumed;

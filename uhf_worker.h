@@ -22,7 +22,7 @@ typedef enum {
     UHFWorkerStateKillTag, // with kill_pwd
     UHFWorkerStateLockTag, // lock_banks, as lock_action says
     UHFWorkerStateCheckWritable, // which banks can be written, into writable
-    UHFWorkerStateSwitchPc, // to a PC with wanted_umi, see switch_written
+    UHFWorkerStateSwitchPc, // of the tag just written, to a PC with wanted_umi
     // Transition
     UHFWorkerStateStop,
 } UHFWorkerState;
@@ -112,8 +112,7 @@ typedef struct UHFWorker {
     BankType changed_bank;
     uint16_t changed_address, changed_from;
     uint16_t wanted_umi; // UHF_PC_UMI or 0
-    bool switch_written; // switch the tag that was just written instead of the current one
-    UHFBank written_tid; // what that one has now
+    UHFBank written_tid; // what the tag that was just written has now
     bool maybe_switched; // the tag may show another PC now. The scene turns it off once told.
     uint16_t old_user_word, new_user_word; // the first one, if switching the PC changed it
     int16_t temperature; // in tenths of a degree C, from UHFWorkerStateReadTemperature

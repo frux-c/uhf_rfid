@@ -1,28 +1,32 @@
 #include "../uhf_app_i.h"
 
-// Changes the UMI bit in the PC of the current tag, or of the one just written, like from 3000 to
-// 3400
+// Gives the tag that was just written the UMI bit in the PC of the original, like 3400 instead of
+// 3000
 
 static uint16_t uhf_scene_switch_pc_get_new(UHFApp* uhf_app) {
     const uint16_t pc = uhf_tag_get_epc_pc(uhf_app->uhf_device->uhf_tag_wrapper->uhf_tag);
     return (pc & ~UHF_PC_UMI) | uhf_app->worker->wanted_umi;
 }
 
-void uhf_open_switch_pc(UHFApp* uhf_app, bool written) {
+void uhf_open_switch_pc(UHFApp* uhf_app) {
     UHFWorker* worker = uhf_app->worker;
-    const uint16_t umi = uhf_tag_get_epc_pc(uhf_app->uhf_device->uhf_tag_wrapper->uhf_tag) &
-                         UHF_PC_UMI;
-    // the tag just written is to have the one of the original
-    worker->switch_written = written;
-    worker->wanted_umi = written ? umi : umi ^ UHF_PC_UMI;
-    char header[16];
-    snprintf(header, sizeof(header), "PC to %04X?", uhf_scene_switch_pc_get_new(uhf_app));
+    worker->wanted_umi = uhf_tag_get_epc_pc(worker->uhf_tag_wrapper->uhf_tag) & UHF_PC_UMI;
+    char header[24];
+    snprintf(
+        header,
+        sizeof(header),
+        "PC %04X, not %04X",
+        worker->written_pc,
+        uhf_scene_switch_pc_get_new(uhf_app));
+    // no icon, for the reason to fit
     if(uhf_show_message(
            uhf_app,
-           &I_WarningDolphinFlip_45x42,
+           NULL,
            header,
-           worker->wanted_umi ? "May change the\n1st User word" : "May erase the\n1st User word",
-           "Switch")) {
+           worker->wanted_umi ?
+               "Readers that check the PC\nwon't accept it. A fix may\nchange the 1st User word." :
+               "Readers that check the PC\nwon't accept it. A fix may\nerase the 1st User word.",
+           "Fix")) {
         scene_manager_next_scene(uhf_app->scene_manager, UHFSceneSwitchPc);
     }
 }
@@ -76,7 +80,7 @@ bool uhf_scene_switch_pc_on_event(void* ctx, SceneManagerEvent event) {
             NULL);
     } else if(!uhf_show_worker_error(uhf_app, event.event)) {
         uhf_show_message(
-            uhf_app, &I_DolphinCry_49x54, "Not Changed", "This tag's PC\nis fixed", NULL);
+            uhf_app, &I_DolphinCry_49x54, "Not Changed", "This tag won't\nchange its PC", NULL);
     }
     return scene_manager_previous_scene(uhf_app->scene_manager);
 }

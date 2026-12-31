@@ -2157,6 +2157,12 @@ static UHFWorkerEvent switch_pc(UHFWorker* worker, uint16_t umi) {
     return event;
 }
 
+static UHFWorker* switching_worker(SimTag* tag) {
+    UHFWorker* worker = reading_worker(tag);
+    worker->written_tid = tag->tag.tid;
+    return worker;
+}
+
 static void test_switch_pc(void) {
     static const struct {
         bool keeps_umi, fixed_umi;
@@ -2185,9 +2191,7 @@ static void test_switch_pc(void) {
         }
         if(i % 3 == 2) tag->locks = 0x022; // the password is there to read
         const UHFTag before = tag->tag;
-        UHFWorker* worker = reading_worker(tag);
-        UHFTag* current = worker->uhf_tag_wrapper->uhf_tag;
-        current->user = before.user;
+        UHFWorker* worker = switching_worker(tag);
         if(!cases[c].user_on) {
             CHECK(switch_pc(worker, UHF_PC_UMI) == UHFWorkerEventFail);
             CHECK(!memcmp(&tag->tag, &before, sizeof(before)));
@@ -2197,19 +2201,17 @@ static void test_switch_pc(void) {
         CHECK(switch_pc(worker, UHF_PC_UMI) == UHFWorkerEventSuccess);
         CHECK(tag->tag.epc.pc == 0x3400 && HAS_EPC(&tag->tag, EPC_A));
         CHECK(has_bank(tag->tag.user.data, tag->tag.user.size, cases[c].user_on));
-        CHECK(!memcmp(current->user.data, tag->tag.user.data, tag->tag.user.size));
-        CHECK(current->epc.pc == 0x3400 && current->epc.crc == tag->tag.epc.crc);
+        CHECK(worker->written_pc == 0x3400);
         CHECK(
             (worker->old_user_word != worker->new_user_word) ==
             !!strcmp(cases[c].user, cases[c].user_on));
         // once more: there is nothing to do
         const size_t changes = tag->changes;
-        CHECK(switch_pc(worker, UHF_PC_UMI) == UHFWorkerEventSuccess);
+        CHECK(switch_pc(worker, UHF_PC_UMI) == UHFWorkerEventSamePc);
         CHECK(tag->changes == changes);
         CHECK(switch_pc(worker, 0) == UHFWorkerEventSuccess);
-        CHECK(tag->tag.epc.pc == 0x3000 && current->epc.pc == 0x3000);
+        CHECK(tag->tag.epc.pc == 0x3000 && worker->written_pc == 0x3000);
         CHECK(has_bank(tag->tag.user.data, tag->tag.user.size, cases[c].user_off));
-        CHECK(!memcmp(current->user.data, tag->tag.user.data, tag->tag.user.size));
         sim_worker_free(worker);
     }
 }
@@ -2232,7 +2234,7 @@ static void test_switch_pc_off(void) {
     SimTag* tag = sim_add_tag(EPC_A, TID_A, "1234 5678", RFU);
     tag->umi_word = 0x1F00;
     sim_set_pc(tag, 0x3400);
-    UHFWorker* worker = reading_worker(tag);
+    UHFWorker* worker = switching_worker(tag);
     CHECK(switch_pc(worker, 0) == UHFWorkerEventSuccess);
     CHECK(has_bank(tag->tag.user.data, 4, "0034 5678"));
     CHECK(worker->old_user_word == 0x1234 && worker->new_user_word == 0x0034);
@@ -2262,7 +2264,7 @@ static void test_switch_pc_stopped(void) {
         sim_reset();
         SimTag* tag = sim_add_tag(EPC_A, TID_A, USER, RFU);
         tag->fixed_umi = true;
-        UHFWorker* worker = reading_worker(tag);
+        UHFWorker* worker = switching_worker(tag);
         worker->wanted_umi = UHF_PC_UMI;
         stop_before = tag->tag;
         sim_watch = i ? take_away_when_changed : stop_when_changed;
@@ -2293,7 +2295,7 @@ static void test_switch_pc_stopped_anytime(void) {
         tag->umi_word = 0x1F00;
         tag->keeps_umi = i % 2;
         sim_set_pc(tag, 0x3400);
-        UHFWorker* worker = reading_worker(tag);
+        UHFWorker* worker = switching_worker(tag);
         stop_before = tag->tag;
         stop_at = 0;
         sim_watch = stop_later;
@@ -2318,7 +2320,7 @@ static void test_switch_pc_puts_back_locked(void) {
         tag->garbled = 80;
         sim.lost = 10;
         const UHFTag before = tag->tag;
-        UHFWorker* worker = reading_worker(tag);
+        UHFWorker* worker = switching_worker(tag);
         worker->wanted_umi = UHF_PC_UMI;
         UHFWorkerEvent event = sim_run(worker, UHFWorkerStateSwitchPc, 300000);
         CHECK(event != UHFWorkerEventAborted && event != UHFWorkerEventSuccess);
@@ -2339,7 +2341,6 @@ static void test_switch_pc_written(void) {
     CHECK(sim_run(worker, UHFWorkerStateWriteSingle, 20000) == UHFWorkerEventSuccess);
     CHECK(uhf_worker_get_pc_difference(worker) == UHF_PC_UMI);
     const UHFTag from_before = *from;
-    worker->switch_written = true;
     // not the original, nor with that around
     SimTag* original = sim_add_tag(EPC_B, TID_B, "0000 0000", RFU);
     sim_set_pc(original, 0x3400);
@@ -2385,7 +2386,7 @@ static void test_switch_pc_shows_late(void) {
     SimTag* tag = sim_add_tag(EPC_A, TID_A, "0000 5678", RFU);
     tag->umi_word = 0x1F00;
     tag->late_umi = 3;
-    UHFWorker* worker = reading_worker(tag);
+    UHFWorker* worker = switching_worker(tag);
     worker->wanted_umi = UHF_PC_UMI;
     CHECK(sim_run(worker, UHFWorkerStateSwitchPc, 60000) == UHFWorkerEventSuccess);
     sim_worker_free(worker);
@@ -2402,7 +2403,7 @@ static bool lose_answer_then_stop(UHFWorker* w) {
 static void test_switch_pc_stopped_unheard(void) {
     SimTag* tag = sim_add_tag(EPC_A, TID_A, "0000 5678", RFU);
     tag->umi_word = 0x1F00;
-    UHFWorker* worker = reading_worker(tag);
+    UHFWorker* worker = switching_worker(tag);
     worker->wanted_umi = UHF_PC_UMI;
     stop_before = tag->tag;
     lost_one = false;
@@ -2434,10 +2435,9 @@ static void test_switch_pc_written_unknown(void) {
     SimTag* tag = sim_add_tag(EPC_A, TID_A, "", RFU);
     tag->keeps_umi = true;
     UHFWorker* worker = reading_worker(tag);
-    worker->switch_written = true;
     worker->written_tid.size = 0;
     worker->wanted_umi = UHF_PC_UMI;
-    CHECK(sim_run(worker, UHFWorkerStateSwitchPc, 60000) == UHFWorkerEventWrongTag);
+    CHECK(sim_run(worker, UHFWorkerStateSwitchPc, 60000) == UHFWorkerEventNoAnswer);
     CHECK(!tag->changes);
     sim_worker_free(worker);
 }
@@ -2445,14 +2445,14 @@ static void test_switch_pc_written_unknown(void) {
 static void test_switch_pc_starts_fresh(void) {
     SimTag* tag = sim_add_tag(EPC_A, TID_A, "0000 5678", RFU);
     tag->umi_word = 0x1F00;
-    UHFWorker* worker = reading_worker(tag);
+    UHFWorker* worker = switching_worker(tag);
     worker->not_put_back = true;
     worker->old_user_word = 1;
     CHECK(sim_run(worker, UHFWorkerStateCheckWritable, 60000) == UHFWorkerEventSuccess);
     CHECK(!worker->not_put_back);
     worker->not_put_back = true;
     worker->wanted_umi = 0; // nothing to do
-    CHECK(sim_run(worker, UHFWorkerStateSwitchPc, 60000) == UHFWorkerEventSuccess);
+    CHECK(sim_run(worker, UHFWorkerStateSwitchPc, 60000) == UHFWorkerEventSamePc);
     CHECK(!worker->not_put_back);
     CHECK(worker->old_user_word == worker->new_user_word);
     sim_worker_free(worker);
@@ -2471,7 +2471,7 @@ static void test_lock_needs_channel(void) {
 static void test_switch_pc_updates_list(void) {
     SimTag* tag = sim_add_tag(EPC_A, TID_A, "0000 5678", RFU);
     tag->umi_word = 0x1F00;
-    UHFWorker* worker = reading_worker(tag);
+    UHFWorker* worker = switching_worker(tag);
     worker->settings.read_banks = true;
     sim_run(worker, UHFWorkerStateDetectMultiple, 8000);
     UHFTagListEntry entry;
@@ -2486,7 +2486,7 @@ static void test_switch_pc_locked(void) {
     SimTag* tag = sim_add_tag(EPC_A, TID_A, "0000 5678", "0102 0304 1122 3344");
     tag->fixed_umi = true;
     tag->locks = 0x020; // the PC only
-    UHFWorker* worker = reading_worker(tag);
+    UHFWorker* worker = switching_worker(tag);
     tag->rfu_unreadable = true;
     worker->wanted_umi = UHF_PC_UMI;
     CHECK(sim_run(worker, UHFWorkerStateSwitchPc, 60000) == UHFWorkerEventLocked);

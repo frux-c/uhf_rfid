@@ -1506,18 +1506,15 @@ static UHFWorkerEvent switch_umi_word(UHFWorker* uhf_worker, uint32_t pwd, UHFEp
                                                                           UHFWorkerEventLocked;
 }
 
-// Have the current tag, or the one just written, show the UMI bit that we want in its PC, like a
+// Have the tag that was just written show the UMI bit that we want in its PC, like a
 // PC of 3400 instead of 3000. A few tags keep the bit as it is written. Most work it out from
 // their User bank, and with some it never changes.
 static UHFWorkerEvent switch_pc(UHFWorker* uhf_worker) {
     uhf_worker->not_put_back = uhf_worker->maybe_switched = false;
     uhf_worker->old_user_word = uhf_worker->new_user_word = 0;
     UHFTag* current = uhf_worker->uhf_tag_wrapper->uhf_tag;
-    const bool written = uhf_worker->switch_written;
-    const UHFBank* tid = written ? &uhf_worker->written_tid : &current->tid;
-    // the original may be around, and nothing else tells them apart
-    UHFWorkerEvent event = written && !tid->size ? UHFWorkerEventWrongTag :
-                                                   access_only_tag(uhf_worker, tid);
+    // the original may be around, and mostly nothing else tells them apart
+    UHFWorkerEvent event = access_only_tag(uhf_worker, &uhf_worker->written_tid);
     if(event != UHFWorkerEventSuccess) return event;
     uint32_t pwd;
     bool hidden;
@@ -1534,33 +1531,23 @@ static UHFWorkerEvent switch_pc(UHFWorker* uhf_worker) {
         old_pc = epc.pc;
     }
     if((epc.pc & UHF_PC_UMI) == uhf_worker->wanted_umi) {
-        // For the tag just written that may well be the original
-        if(written) return UHFWorkerEventSamePc;
-    } else {
-        uint32_t epc_pwd = pwd;
-        M100ResponseType status = change_locked_word(
-            uhf_worker, &epc_pwd, EPCBank, 1, old_pc ^ UHF_PC_UMI, &uhf_worker->maybe_switched);
-        const bool locked = status == M100MemoryLocked || status == M100AccessDenied;
-        event = UHFWorkerEventSuccess;
-        if(!has_wanted_umi(uhf_worker, &epc)) {
-            event = switch_umi_word(uhf_worker, pwd, &epc);
-            if(event != UHFWorkerEventSuccess && uhf_worker_stopping(uhf_worker)) {
-                return UHFWorkerEventAborted;
-            }
-        }
-        uhf_worker->maybe_switched = event == UHFWorkerEventSuccess;
-        if(event == UHFWorkerEventFail && locked) event = UHFWorkerEventLocked;
-        if(event != UHFWorkerEventSuccess) return event;
+        return UHFWorkerEventSamePc; // that may well be the original
     }
-    if(written) {
-        uhf_worker->written_pc = epc.pc;
-    } else {
-        current->epc = epc;
-        if(uhf_worker->old_user_word != uhf_worker->new_user_word && current->user.size >= 2) {
-            current->user.data[0] = uhf_worker->new_user_word >> 8;
-            current->user.data[1] = uhf_worker->new_user_word & 0xFF;
+    uint32_t epc_pwd = pwd;
+    M100ResponseType status = change_locked_word(
+        uhf_worker, &epc_pwd, EPCBank, 1, old_pc ^ UHF_PC_UMI, &uhf_worker->maybe_switched);
+    const bool locked = status == M100MemoryLocked || status == M100AccessDenied;
+    event = UHFWorkerEventSuccess;
+    if(!has_wanted_umi(uhf_worker, &epc)) {
+        event = switch_umi_word(uhf_worker, pwd, &epc);
+        if(event != UHFWorkerEventSuccess && uhf_worker_stopping(uhf_worker)) {
+            return UHFWorkerEventAborted;
         }
     }
+    uhf_worker->maybe_switched = event == UHFWorkerEventSuccess;
+    if(event == UHFWorkerEventFail && locked) event = UHFWorkerEventLocked;
+    if(event != UHFWorkerEventSuccess) return event;
+    uhf_worker->written_pc = epc.pc;
     uhf_tag_list_set_unread(uhf_worker->tag_list, &epc); // a multi-read may have the old data
     return UHFWorkerEventSuccess;
 }

@@ -9,11 +9,26 @@
  *  ◀ Again              Done ▶
  *
  *  If the tag shows another PC than the original, that and the reason come before the EPC. Then
- *  there is a button to try and change that.
+ *  there is a button to try and change that. If it also refused some banks, those come first.
  */
+
+static void uhf_scene_write_tag_success_cat_refused(FuriString* text, const UHFWorker* worker) {
+    if(!worker->refused) return;
+    furi_string_cat(text, "\e#Not written:\n");
+    uhf_format_banks(text, worker->refused, 4);
+    furi_string_cat_printf(
+        text,
+        "\n%s\n",
+        !worker->too_big                   ? "Locked on this tag" :
+        worker->too_big == worker->refused ? "Too big for this tag" :
+                                             "Locked or too big");
+}
 
 static void uhf_scene_write_tag_success_cat_pc(FuriString* text, const UHFWorker* worker) {
     const uint16_t difference = uhf_worker_get_pc_difference(worker);
+    if(!worker->written_pc) {
+        furi_string_cat(text, "\e#PC not checked\nAnother tag nearby\nhas the same EPC.\n");
+    }
     if(!difference) return;
     const char* reason = "The tag sets\nthat itself.";
     if(difference & UHF_PC_UMI) {
@@ -46,7 +61,14 @@ void uhf_scene_write_tag_success_on_enter(void* ctx) {
     FuriString* temp_str = furi_string_alloc();
     uhf_app->new_tag_unsaved = false;
 
-    widget_add_string_element(widget, 2, 1, AlignLeft, AlignTop, FontPrimary, "Write Success");
+    widget_add_string_element(
+        widget,
+        2,
+        1,
+        AlignLeft,
+        AlignTop,
+        FontPrimary,
+        uhf_app->worker->refused ? "Partly Written" : "Write Success");
     const uint8_t written = uhf_app->worker->written;
     furi_string_set(temp_str, written ? "Wrote " : "Wrote nothing (see Settings)");
     uhf_format_banks(temp_str, written, 4);
@@ -56,6 +78,7 @@ void uhf_scene_write_tag_success_on_enter(void* ctx) {
 
     if(written & WRITE_EPC) {
         furi_string_reset(temp_str);
+        uhf_scene_write_tag_success_cat_refused(temp_str, uhf_app->worker);
         uhf_scene_write_tag_success_cat_pc(temp_str, uhf_app->worker);
         uhf_format_hex_words(temp_str, uhf_tag_get_epc(uhf_tag), uhf_tag_get_epc_size(uhf_tag));
         widget_add_text_scroll_element(
@@ -100,7 +123,7 @@ bool uhf_scene_write_tag_success_on_event(void* ctx, SceneManagerEvent event) {
             // back to the write scene, which writes the next tag
             consumed = scene_manager_previous_scene(uhf_app->scene_manager);
         } else if(event.event == GuiButtonTypeCenter) {
-            uhf_open_switch_pc(uhf_app, true);
+            uhf_open_switch_pc(uhf_app);
             consumed = true;
         } else if(event.event == GuiButtonTypeRight) {
             consumed = uhf_scene_write_tag_success_done(uhf_app);
