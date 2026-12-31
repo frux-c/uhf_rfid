@@ -362,7 +362,8 @@ bool uhf_show_worker_error(UHFApp* uhf_app, uint32_t event) {
         uhf_show_message(
             uhf_app, &I_WarningDolphinFlip_45x42, "Several Tags", "Move the\nothers away", NULL);
     } else if(event == UHFCustomEventWorkerNoAnswer) {
-        uhf_show_message(uhf_app, &I_DolphinCry_49x54, "No Answer", "Move closer", NULL);
+        uhf_show_message(
+            uhf_app, &I_DolphinCry_49x54, "No Answer", "Move closer,\nread it again", NULL);
     } else if(event == UHFCustomEventWorkerWrongTag) {
         uhf_show_message(uhf_app, &I_DolphinMad_66x47, "Wrong Tag", "Nothing\nchanged", NULL);
     } else {

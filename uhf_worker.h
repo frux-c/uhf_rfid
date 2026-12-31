@@ -94,7 +94,7 @@ typedef struct UHFWorker {
     } user_hints[4];
     uint32_t access_pwd; // tried on every tag, 0 for none
     uint8_t denials; // times in a row the current tag denied it
-    bool tried_new_pwd; // the access password that is being written was tried, too
+    uint8_t tried_pwds; // those that the tag may have after a write that was cut off, too
     bool tag_locked; // the last read needed a password that it didn't have
     // WriteMasks of the last write
     uint8_t written; // banks that now hold the new data

@@ -1138,7 +1138,7 @@ static void test_wrong_password(void) {
         UHFWorker* worker = writing_worker(EPC_B);
         UHFTag* source = worker->uhf_tag_wrapper->uhf_tag;
         worker->access_pwd = 0x12345678;
-        CHECK(sim_run(worker, UHFWorkerStateWriteSingle, 20000) == UHFWorkerEventSuccess);
+        CHECK(sim_run(worker, UHFWorkerStateWriteSingle, 40000) == UHFWorkerEventSuccess);
         CHECK(HAS_EPC(&open_tag->tag, EPC_B));
         // passwords can be set on a new tag, too
         uhf_tag_set_rfu(source, (const uint8_t[]){0, 0, 0, 1, 0, 0, 0, 2}, 8);
@@ -1284,6 +1284,119 @@ static void test_write_can_be_left(void) {
     CHECK(sim_run(worker, UHFWorkerStateWriteSingle, 5000) == UHFWorkerEventAborted);
     CHECK(sim_run_time() < 6000);
     check_module_restored(worker, 26);
+    sim_worker_free(worker);
+}
+
+// The EPC was written, but the User bank wants a password. On the second try the original
+// answers to the same EPC, and must not be taken for its copy.
+static void test_write_again_beside_original(void) {
+    for(size_t i = 0; i < 60; i++) {
+        const bool same_pwd = i % 3; // all of the owner's tags may have the same one
+        const char* user = i % 3 == 2 ? "ABCD 1111" : "ABCD 2222"; // the original's, or edited
+        sim.tag_count = 0;
+        SimTag* copy = sim_add_tag(EPC_A, TID_A, "0000 0000", "0000 0000 1234 5678");
+        SimTag* original = sim_add_tag(
+            EPC_B, TID_B, "ABCD 1111", same_pwd ? "0000 0000 1234 5678" : "0000 0000 0000 0000");
+        copy->rssi = -40;
+        original->rssi = -65;
+        copy->locks = 0x002; // User
+        if(same_pwd) original->locks = 0x002;
+        UHFWorker* worker = writing_worker(EPC_B);
+        m100_enable_write_mask(worker->module, WRITE_USER);
+        set_bank(&worker->uhf_tag_wrapper->uhf_tag->user, user);
+        CHECK(sim_run(worker, UHFWorkerStateWriteSingle, 60000) == UHFWorkerEventLocked);
+        CHECK(worker->written == WRITE_EPC && !original->changes);
+        worker->access_pwd = 0x12345678;
+        UHFWorkerEvent event = sim_run(worker, UHFWorkerStateWriteSingle, 60000);
+        CHECK(event != UHFWorkerEventSuccess || has_bank(copy->tag.user.data, 4, user));
+        CHECK(!original->changes);
+        sim_worker_free(worker);
+    }
+}
+
+// A tag writes a password as two words. Without power in between it is left with half of the new
+// one, and must not stay locked with that.
+static void test_half_password(void) {
+    for(uint8_t words = 1; words <= 4; words++) {
+        sim.tag_count = 0;
+        SimTag* tag = sim_add_tag(EPC_A, TID_A, "", "0000 0001 AAAA BBBB");
+        tag->locked = true;
+        tag->dies_in_rfu = words;
+        UHFWorker* worker = writing_worker(EPC_B);
+        m100_enable_write_mask(worker->module, WRITE_RFU);
+        worker->access_pwd = 0xAAAABBBB;
+        CHECK(sim_run(worker, UHFWorkerStateWriteSingle, 60000) == UHFWorkerEventSuccess);
+        CHECK(HAS_RFU(&tag->tag, "0102 0304 0506 0708"));
+        CHECK(HAS_EPC(&tag->tag, EPC_B));
+        sim_worker_free(worker);
+    }
+}
+
+// The bank has only room for a kill password. The access password doesn't fit, even if it ends
+// in zeros.
+static void test_password_too_long(void) {
+    SimTag* tag = sim_add_tag(EPC_A, TID_A, "", "0000 0000");
+    UHFWorker* worker = writing_worker(EPC_B);
+    m100_enable_write_mask(worker->module, WRITE_RFU);
+    set_bank(&worker->uhf_tag_wrapper->uhf_tag->rfu, "0102 0304 1234 0000");
+    CHECK(sim_run(worker, UHFWorkerStateWriteSingle, 30000) == UHFWorkerEventFail);
+    CHECK(worker->too_big == WRITE_RFU && HAS_RFU(&tag->tag, "0000 0000"));
+    sim_worker_free(worker);
+}
+
+// Banks that are locked, but without a password, close when the tag gets its first one
+static void test_first_password_closes_epc(void) {
+    SimTag* tag = sim_add_tag(EPC_A, TID_A, "", "0000 0000 0000 0000");
+    tag->locks = 0x0A0; // EPC and access password
+    UHFWorker* worker = writing_worker(EPC_B);
+    m100_enable_write_mask(worker->module, WRITE_RFU);
+    CHECK(sim_run(worker, UHFWorkerStateWriteSingle, 30000) == UHFWorkerEventSuccess);
+    CHECK(HAS_RFU(&tag->tag, "0102 0304 0506 0708") && HAS_EPC(&tag->tag, EPC_B));
+    sim_worker_free(worker);
+}
+
+// The User bank goes in parts. If only the first one arrives the user must know.
+static void test_first_part_written(void) {
+    SimTag* tag = sim_add_tag(EPC_A, TID_A, "", RFU);
+    tag->tag.user.size = 66;
+    tag->user_ends_early = true;
+    UHFWorker* worker = writing_worker(EPC_B);
+    m100_disable_write_mask(worker->module, WRITE_EPC);
+    m100_enable_write_mask(worker->module, WRITE_USER);
+    UHFBank* user = &worker->uhf_tag_wrapper->uhf_tag->user;
+    user->size = 66;
+    memset(user->data, 0x55, 66);
+    CHECK(sim_run(worker, UHFWorkerStateWriteSingle, 30000) == UHFWorkerEventFail);
+    CHECK(tag->tag.user.data[0] == 0x55 && !tag->tag.user.data[64]);
+    CHECK(worker->written == WRITE_USER && worker->refused == WRITE_USER);
+    sim_worker_free(worker);
+}
+
+// The calibration of a temperature sensor stays, also when its chip is hard to read
+static void test_weak_sensor(void) {
+    for(uint8_t i = 0; i < 40; i++) {
+        sim.tag_count = 0;
+        SimTag* tag = sim_add_tag(EPC_A, "E281 9100", "", RFU);
+        tag->tag.user.size = 64;
+        memset(tag->tag.user.data + 58, 0x55, 6);
+        tag->garbled = 60 + i % 8 * 5;
+        UHFWorker* worker = writing_worker(EPC_B);
+        m100_enable_write_mask(worker->module, WRITE_USER);
+        sim_run(worker, UHFWorkerStateWriteSingle, 120000);
+        CHECK(tag->tag.user.data[58] == 0x55);
+        sim_worker_free(worker);
+    }
+}
+
+// Without its TID a tag can't be told from a copy, so nothing may be locked for good
+static void test_lock_unknown_tid(void) {
+    SimTag* tag = sim_add_tag(EPC_A, TID_A, "", RFU);
+    UHFWorker* worker = writing_worker(EPC_A);
+    worker->uhf_tag_wrapper->uhf_tag->tid.size = 0;
+    worker->lock_banks = WRITE_EPC;
+    worker->lock_action = M100LockForever;
+    CHECK(sim_run(worker, UHFWorkerStateLockTag, 20000) == UHFWorkerEventNoAnswer);
+    CHECK(!tag->locks);
     sim_worker_free(worker);
 }
 
@@ -2230,7 +2343,7 @@ static void test_switch_pc_written(void) {
     // not the original, nor with that around
     SimTag* original = sim_add_tag(EPC_B, TID_B, "0000 0000", RFU);
     sim_set_pc(original, 0x3400);
-    CHECK(switch_pc(worker, UHF_PC_UMI) == UHFWorkerEventWrongTag);
+    CHECK(switch_pc(worker, UHF_PC_UMI) == UHFWorkerEventManyTags);
     tag->absent = true;
     CHECK(switch_pc(worker, UHF_PC_UMI) == UHFWorkerEventWrongTag);
     CHECK(!original->changes);
@@ -2543,6 +2656,13 @@ int main(void) {
         TEST(write_not_the_next_tag),
         TEST(write_mix_calls_another),
         TEST(write_can_be_left),
+        TEST(write_again_beside_original),
+        TEST(half_password),
+        TEST(password_too_long),
+        TEST(first_password_closes_epc),
+        TEST(first_part_written),
+        TEST(weak_sensor),
+        TEST(lock_unknown_tid),
         TEST(kill),
         TEST(kill_not_a_copy),
         TEST(kill_reply_lost),

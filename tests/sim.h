@@ -32,6 +32,7 @@ typedef struct {
     uint16_t min_write_power; // says no to writes below that
     uint16_t weak_below; // says that it needs more power for writes below that
     uint8_t dies_after; // words of the next EPC write, then it loses power for a moment
+    uint8_t dies_in_rfu; // the same for the RFU bank
     bool user_ends_early; // claims success past word 32 and changes nothing
     bool short_reads; // answers with fewer words than asked for
     bool rfu_unreadable; // read protected

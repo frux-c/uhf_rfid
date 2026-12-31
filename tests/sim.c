@@ -425,6 +425,12 @@ static void write_memory(const uint8_t* cmd) {
         UHFBank* data = bank == TIDBank  ? &tag->tag.tid :
                         bank == UserBank ? &tag->tag.user :
                                            &tag->tag.rfu;
+        if(bank == RFUBank && tag->dies_in_rfu) {
+            memcpy(data->data + address, cmd + 14, MIN((size_t)tag->dies_in_rfu * 2, size));
+            tag->dies_in_rfu = 0;
+            reply_error(0x10, NULL, NO_ANSWER_MS(sim.query_q));
+            return;
+        }
         memcpy(data->data + address, cmd + 14, size);
         if(bank == UserBank && tag->umi_word) write_pc(tag, tag->tag.epc.pc);
     }
