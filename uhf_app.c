@@ -217,6 +217,10 @@ UHFApp* uhf_alloc() {
         UHFViewTagList,
         uhf_tag_list_view_get_view(uhf_app->tag_list_view));
 
+    // Progress of the writable check
+    uhf_app->check_view = uhf_check_view_alloc();
+    view_dispatcher_add_view(uhf_app->view_dispatcher, UHFViewCheck, uhf_app->check_view);
+
     return uhf_app;
 }
 
@@ -258,6 +262,10 @@ void uhf_free(UHFApp* uhf_app) {
     // Multi-read tag list (before the worker, which owns the list it shows)
     view_dispatcher_remove_view(uhf_app->view_dispatcher, UHFViewTagList);
     uhf_tag_list_view_free(uhf_app->tag_list_view);
+
+    // Progress of the writable check
+    view_dispatcher_remove_view(uhf_app->view_dispatcher, UHFViewCheck);
+    view_free(uhf_app->check_view);
 
     // Variable Item List
     view_dispatcher_remove_view(uhf_app->view_dispatcher, UHFViewVariableItemList);

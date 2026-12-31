@@ -45,6 +45,10 @@ typedef enum {
     M100LockOpenForever, // never locked again
 } M100LockAction;
 
+// The part of a TID with the serial number. What some chips have after it (Higgs 3) differs from
+// one read to the next.
+#define M100_TID_BYTES 12
+
 typedef struct {
     M100ModuleInfo* info;
     WorkingRegion region;
@@ -53,6 +57,8 @@ typedef struct {
     uint16_t write_mask;
     uint8_t query_q; // see m100_set_query_q
     uint32_t access_pwd; // the one to use on the current tag, 0 for none
+    uint8_t tid_bits; // select the tag by so many bits of tid, whatever its EPC is; 0: by the EPC
+    uint8_t tid[M100_TID_BYTES];
     bool match_pc; // only take answers to reads from a tag with the right PC, too
     uint8_t unanswered; // a read or lock command (its code) whose answer may still come
     bool freq_hopping; // the user's choice
@@ -119,6 +125,9 @@ uint8_t m100_channel_count(const M100Module* module);
  * need. Inventories need M100_QUERY_Q_INVENTORY, or whatever suits the number of tags.
  */
 bool m100_set_query_q(M100Module* module, uint8_t q);
+
+/** The EPC of the tag that answered m100_read_words. Only right after that, and if it succeeded. */
+void m100_get_answered_epc(const M100Module* module, UHFEpc* epc);
 
 // gen2 cmds
 M100ResponseType m100_single_poll(M100Module* module, UHFEpc* epc, int8_t* rssi);

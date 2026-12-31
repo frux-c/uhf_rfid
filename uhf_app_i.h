@@ -22,6 +22,7 @@
 #include "uhf_worker.h"
 #include "uhf_device.h"
 #include "uhf_tag_chip.h"
+#include "uhf_check_view.h"
 #include "uhf_tag_list_view.h"
 #include "uhf_editor.h"
 #include "scenes/uhf_scene.h"
@@ -138,6 +139,7 @@ struct UHFApp {
     TextInput* text_input;
     Widget* widget;
     UHFTagListView* tag_list_view;
+    View* check_view;
     UHFTagListSet new_tags; // the listed tags to save, see uhf_device_check_list
     ByteInput* byte_input;
     NumberInput* number_input;
@@ -155,6 +157,7 @@ typedef enum {
     UHFViewWidget,
     UHFViewVariableItemList,
     UHFViewTagList,
+    UHFViewCheck,
     UHFViewByteInput,
     UHFViewNumberInput,
 } UHFView;

@@ -78,11 +78,18 @@ static const uint8_t uhf_worker_power_steps[] = {0, 2, 8, 4};
 // Tries to read back what was written
 #define UHF_WORKER_CHECK_TRIES        12
 
-#define UHF_WORKER_KILL_TRIES     40
-#define UHF_WORKER_SAME_TID_READS 8
-#define UHF_WORKER_CHIP_BYTES     4 // of the TID, tell the maker and the model
+#define UHF_WORKER_KILL_TRIES      40
+#define UHF_WORKER_SAME_TID_READS  8
+// When tags have the same EPC: how many to tell apart by the TID, times to listen to each, and how
+// often to ask before giving up
+#define UHF_WORKER_TWINS_MAX       4
+#define UHF_WORKER_TWIN_POLLS      24
+#define UHF_WORKER_LOOK_TWIN_READS 12 // to see if there are any
+#define UHF_WORKER_TWIN_READS      24 // to find them all
+#define UHF_WORKER_TID_TRIES       100
+#define UHF_WORKER_CHIP_BYTES      4 // of the TID, tell the maker and the model
 // How long to go on after a stop, when a word of the tag has to be put back
-#define UHF_WORKER_PUT_BACK_MS    3000
+#define UHF_WORKER_PUT_BACK_MS     3000
 
 // Tags work out the UMI bit of their PC from these bits of the first User word (Gen2), or from
 // all of it. One bit is enough for both.
@@ -724,6 +731,9 @@ static WriteCheck
     const UHFEpc* epc = uhf_tag_get_epc_id(uhf_tag_from);
     uint8_t expected[2 + UHF_EPC_MAX_BYTES] = {epc->pc >> 8, epc->pc & 0xFF};
     memcpy(expected + 2, epc->data, epc->size);
+    if(uhf_worker->module->tid_bits) { // then it answers whatever EPC it has
+        return check_words(uhf_worker, uhf_tag_des, EPCBank, 1, expected, 2 + epc->size);
+    }
     // Most likely it still has the old one. That can be told right away, unless calling it by
     // that would call it with the new one, too.
     if(!said_yes && !m100_select_matches(&uhf_tag_des->epc, epc) &&
@@ -878,7 +888,8 @@ static void write_bank(
             *access_pwd = old_pwd;
             if(check == WriteCheckNoAnswer) {
                 misses += said_yes; // it may have been written, too
-                if(bank == EPCBank && !uhf_worker_stopping(uhf_worker) &&
+                if(bank == EPCBank && !uhf_worker->module->tid_bits &&
+                   !uhf_worker_stopping(uhf_worker) &&
                    find_half_written(uhf_worker, uhf_tag_from, uhf_tag_des) &&
                    has_new_epc(&uhf_tag_des->epc, &uhf_tag_from->epc)) {
                     // Done. Writing it again could reach another tag that this EPC calls, too.
@@ -973,7 +984,7 @@ static UHFNearTag* add_near_tag(UHFWorker* uhf_worker, const UHFEpc* epc) {
     return tag;
 }
 
-static bool is_closer(const UHFNearTag* tag, const UHFNearTag* other) {
+static bool is_closer(const UHFSignal* tag, const UHFSignal* other) {
     const float lead =
         (float)tag->rssi_sum / tag->heard - (float)other->rssi_sum / other->heard; // dB
     const float times = (float)tag->heard / other->heard;
@@ -992,7 +1003,7 @@ static void pick_likely_tag(UHFWorker* uhf_worker) {
     int32_t best_score = INT32_MIN;
     for(size_t i = 0; i < uhf_worker->near_count; i++) {
         const UHFNearTag* tag = &uhf_worker->near[i];
-        const int32_t score = tag->rssi_sum / tag->heard + tag->heard;
+        const int32_t score = tag->signal.rssi_sum / tag->signal.heard + tag->signal.heard;
         if(score <= best_score) continue;
         best = i;
         best_score = score;
@@ -1006,19 +1017,21 @@ static bool pick_closest_tag(UHFWorker* uhf_worker, uint32_t min_heard) {
     UHFNearTag* near = uhf_worker->near;
     size_t best = 0;
     for(size_t i = 1; i < uhf_worker->near_count; i++) {
-        if(!near[i].heard) continue;
-        if(!near[best].heard ||
-           near[i].rssi_sum * near[best].heard > near[best].rssi_sum * near[i].heard) {
+        if(!near[i].signal.heard) continue;
+        if(!near[best].signal.heard || near[i].signal.rssi_sum * near[best].signal.heard >
+                                           near[best].signal.rssi_sum * near[i].signal.heard) {
             best = i;
         }
     }
     put_first(uhf_worker, best);
     const UHFNearTag closest = near[0];
-    if(closest.heard < min_heard) return false;
+    if(closest.signal.heard < min_heard) return false;
     for(size_t i = 1; i < uhf_worker->near_count; i++) {
-        // calling the closest one would call this one, too
-        if(m100_select_matches(&closest.epc, &near[i].epc)) return false;
-        if(near[i].heard && !is_closer(&closest, &near[i])) return false;
+        // Calling the closest one would call this one, too. For writing there is pick_by_tid.
+        if(uhf_worker->state != UHFWorkerStateWriteSingle &&
+           m100_select_matches(&closest.epc, &near[i].epc))
+            return false;
+        if(near[i].signal.heard && !is_closer(&closest.signal, &near[i].signal)) return false;
     }
     return true;
 }
@@ -1044,8 +1057,8 @@ static UHFWorkerEvent find_near_tag(UHFWorker* uhf_worker, bool alone, UHFTag** 
             if(!uhf_worker->near_count) start = furi_get_tick();
             UHFNearTag* tag = add_near_tag(uhf_worker, &epc);
             if(tag) {
-                tag->rssi_sum += rssi;
-                tag->heard++;
+                tag->signal.rssi_sum += rssi;
+                tag->signal.heard++;
                 tag->link = uhf_worker->link;
             }
             too_many = (!tag && !reading) || (alone && uhf_worker->near_count > 1);
@@ -1090,12 +1103,13 @@ static bool has_twin(UHFWorker* uhf_worker, UHFTag* uhf_tag) {
     const uint32_t used_pwd = uhf_worker->module->access_pwd;
     uhf_worker->module->access_pwd = 0; // a wrong one closes the TID
     const UHFBank* tid = &uhf_tag->tid;
+    const size_t tid_size = MIN(tid->size, (size_t)M100_TID_BYTES);
     bool twin = false;
-    for(size_t i = 0; tid->size && !twin && i < UHF_WORKER_SAME_TID_READS; i++) {
+    for(size_t i = 0; tid_size && !twin && i < UHF_WORKER_SAME_TID_READS; i++) {
         if(uhf_worker_stopping(uhf_worker)) break;
         const uint8_t* data;
         size_t size;
-        if(m100_read_words(uhf_worker->module, uhf_tag, TIDBank, 0, tid->size / 2, &data, &size) ==
+        if(m100_read_words(uhf_worker->module, uhf_tag, TIDBank, 0, tid_size / 2, &data, &size) ==
            M100SuccessResponse) {
             twin = memcmp(data, tid->data, size);
             keep_link(uhf_worker);
@@ -1105,6 +1119,166 @@ static bool has_twin(UHFWorker* uhf_worker, UHFTag* uhf_tag) {
     }
     uhf_worker->module->access_pwd = used_pwd;
     return twin;
+}
+
+// Ask a tag for the part of its TID with the serial number. Returns false if there is no answer.
+static bool read_serial(UHFWorker* uhf_worker, UHFTag* uhf_tag, uint8_t* tid, UHFEpc* epc) {
+    const uint8_t* data;
+    size_t size;
+    if(m100_read_words(uhf_worker->module, uhf_tag, TIDBank, 0, M100_TID_BYTES / 2, &data, &size) !=
+       M100SuccessResponse) {
+        next_link(uhf_worker);
+        return false;
+    }
+    memcpy(tid, data, M100_TID_BYTES);
+    m100_get_answered_epc(uhf_worker->module, epc);
+    keep_link(uhf_worker);
+    return true;
+}
+
+// Select a tag by its TID instead of the EPC, which others can share, and which this app changes.
+// Makes sure by this many reads that no other one answers. That also has the others hear often enough that they
+// aren't selected any more. Leaves its EPC in epc. Returns NoAnswer if there is no such tag, and
+// ManyTags if several have this TID.
+static UHFWorkerEvent select_by_tid(
+    UHFWorker* uhf_worker,
+    UHFTag* uhf_tag,
+    const uint8_t* tid,
+    size_t reads,
+    UHFEpc* epc) {
+    M100Module* module = uhf_worker->module;
+    const uint32_t used_pwd = module->access_pwd;
+    module->access_pwd = 0; // a wrong one closes the TID
+    memmove(module->tid, tid, M100_TID_BYTES);
+    module->tid_bits = M100_TID_BYTES * 8;
+    UHFWorkerEvent event = UHFWorkerEventNoAnswer;
+    size_t same = 0;
+    if(!select_tag(uhf_worker, uhf_tag)) event = UHFWorkerEventAborted;
+    for(size_t i = 0; event == UHFWorkerEventNoAnswer && i < UHF_WORKER_TID_TRIES; i++) {
+        uint8_t answer[M100_TID_BYTES];
+        UHFEpc now;
+        if(uhf_worker_stopping(uhf_worker)) {
+            event = UHFWorkerEventAborted;
+        } else if(!read_serial(uhf_worker, uhf_tag, answer, &now)) {
+            continue;
+        } else if(memcmp(answer, module->tid, M100_TID_BYTES)) {
+            same = 0; // it missed that it isn't selected any more
+        } else if(same && !uhf_epc_equal(epc, &now)) {
+            event = UHFWorkerEventManyTags;
+        } else {
+            *epc = now;
+            if(++same == reads) event = UHFWorkerEventSuccess;
+        }
+    }
+    module->access_pwd = used_pwd;
+    return event;
+}
+
+// Go by the TID of the tag to write from here on. If several have the EPC in uhf_tag, that is the
+// closest. Returns NoAnswer if it can't be selected like that, and ManyTags if there is no telling.
+static UHFWorkerEvent pick_by_tid(UHFWorker* uhf_worker, UHFTag* uhf_tag) {
+    M100Module* module = uhf_worker->module;
+    struct {
+        uint8_t tid[M100_TID_BYTES];
+        UHFSignal signal;
+    } tags[UHF_WORKER_TWINS_MAX] = {0};
+    size_t count = 0;
+    UHFEpc epc;
+    const uint32_t used_pwd = module->access_pwd;
+    module->access_pwd = 0; // a wrong one closes the TID
+    const bool alone = uhf_worker->near_count == 1; // no other EPC was heard
+    size_t reads = 0;
+    for(size_t i = 0; i < UHF_WORKER_TID_TRIES; i++) {
+        if(reads == (count > 1 ? UHF_WORKER_TWIN_READS : UHF_WORKER_LOOK_TWIN_READS)) break;
+        // a weak tag would take long
+        if(alone && count == 1 && i >= UHF_WORKER_LOOK_TWIN_READS) break;
+        uint8_t tid[M100_TID_BYTES];
+        if(uhf_worker_stopping(uhf_worker)) return UHFWorkerEventAborted;
+        if(!read_serial(uhf_worker, uhf_tag, tid, &epc)) continue;
+        reads++;
+        size_t tag = 0;
+        while(tag < count && memcmp(tags[tag].tid, tid, M100_TID_BYTES))
+            tag++;
+        if(tag == UHF_WORKER_TWINS_MAX) return UHFWorkerEventManyTags;
+        if(tag == count) memcpy(tags[count++].tid, tid, M100_TID_BYTES);
+    }
+    module->access_pwd = used_pwd;
+    if(!count) return UHFWorkerEventNoAnswer;
+    size_t best = 0;
+    for(size_t tag = 0; count > 1 && tag < count; tag++) {
+        UHFSignal* signal = &tags[tag].signal;
+        const UHFWorkerEvent event =
+            select_by_tid(uhf_worker, uhf_tag, tags[tag].tid, UHF_WORKER_SAME_TID_READS, &epc);
+        if(event == UHFWorkerEventNoAnswer) continue; // too far away
+        if(event != UHFWorkerEventSuccess) return event;
+        for(size_t i = 0; i < UHF_WORKER_TWIN_POLLS; i++) {
+            int8_t rssi;
+            if(uhf_worker_stopping(uhf_worker)) return UHFWorkerEventAborted;
+            // only the selected tag answers
+            if(m100_single_poll(module, &epc, &rssi) == M100SuccessResponse) {
+                signal->rssi_sum += rssi;
+                signal->heard++;
+            }
+            if(i % UHF_WORKER_WRITE_LOOK_ANSWERS == 0) change_link(uhf_worker);
+        }
+        if(signal->heard &&
+           (!tags[best].signal.heard || signal->rssi_sum * tags[best].signal.heard >
+                                            tags[best].signal.rssi_sum * signal->heard)) {
+            best = tag;
+        }
+    }
+    for(size_t tag = 0; count > 1 && tag < count; tag++) {
+        if(!tags[best].signal.heard) return UHFWorkerEventManyTags;
+        if(tag != best && tags[tag].signal.heard &&
+           !is_closer(&tags[best].signal, &tags[tag].signal)) {
+            return UHFWorkerEventManyTags;
+        }
+    }
+    reads = alone && count == 1 ? 1 : UHF_WORKER_SAME_TID_READS;
+    const UHFWorkerEvent event = select_by_tid(uhf_worker, uhf_tag, tags[best].tid, reads, &epc);
+    if(event == UHFWorkerEventNoAnswer && count > 1) return UHFWorkerEventManyTags;
+    return event;
+}
+
+// Whether a write would change the part of the TID that a tag is selected by.
+static bool changes_serial(UHFWorker* uhf_worker, const UHFTag* data, const UHFTag* uhf_tag) {
+    return writes_bank(uhf_worker, data, WRITE_TID) && data->tid.size &&
+           memcmp(data->tid.data, uhf_tag->tid.data, MIN(data->tid.size, (size_t)M100_TID_BYTES));
+}
+
+// Get ready to write to the tag that find_near_tag found. It takes the TID to tell it apart from
+// tags with the same EPC, or one that starts the same.
+static UHFWorkerEvent access_near_tag(UHFWorker* uhf_worker, const UHFTag* data, UHFTag* des) {
+    if(!begin_access(uhf_worker) || !select_tag(uhf_worker, des)) return UHFWorkerEventAborted;
+    read_old_bank(uhf_worker, des, TIDBank); // tells the chip, too
+    if(des->tid.size >= M100_TID_BYTES && !changes_serial(uhf_worker, data, des)) {
+        const UHFWorkerEvent event = pick_by_tid(uhf_worker, des);
+        if(event == UHFWorkerEventSuccess &&
+           memcmp(des->tid.data, uhf_worker->module->tid, M100_TID_BYTES)) {
+            des->tid.size = 0; // that was another one's
+            read_old_bank(uhf_worker, des, TIDBank);
+            if(changes_serial(uhf_worker, data, des)) return UHFWorkerEventManyTags;
+        }
+        if(event != UHFWorkerEventNoAnswer) return event;
+        uhf_worker->module->tid_bits = 0;
+        if(!select_tag(uhf_worker, des)) return UHFWorkerEventAborted;
+    }
+    return calls_other(uhf_worker, &des->epc) || has_twin(uhf_worker, des) ?
+               UHFWorkerEventManyTags :
+               UHFWorkerEventSuccess;
+}
+
+// There is no telling which tag is meant by the signal. If the data to write was edited, it is the
+// tag that the data came from, if that is around.
+static UHFWorkerEvent access_edited_tag(UHFWorker* uhf_worker, const UHFTag* data, UHFTag* des) {
+    if(!data->edited || data->edited & WRITE_TID || data->tid.size < M100_TID_BYTES) {
+        return UHFWorkerEventManyTags;
+    }
+    if(!begin_access(uhf_worker)) return UHFWorkerEventAborted;
+    const UHFWorkerEvent event =
+        select_by_tid(uhf_worker, des, data->tid.data, UHF_WORKER_SAME_TID_READS, &des->epc);
+    if(event == UHFWorkerEventSuccess) read_old_bank(uhf_worker, des, TIDBank);
+    return event == UHFWorkerEventNoAnswer ? UHFWorkerEventManyTags : event;
 }
 
 // See what PC the tag that was just written ends up with. It may work that out from its User bank,
@@ -1136,15 +1310,12 @@ UHFWorkerEvent write_single_card(UHFWorker* uhf_worker) {
     uhf_worker->needs_pwd = false;
     uhf_worker->written_pc = 0;
     UHFWorkerEvent event = find_near_tag(uhf_worker, false, &des);
+    if(event == UHFWorkerEventSuccess) event = access_near_tag(uhf_worker, from, des);
+    if(event == UHFWorkerEventManyTags) event = access_edited_tag(uhf_worker, from, des);
     if(event == UHFWorkerEventSuccess) {
-        bool twin = false;
         UHFTag* data = uhf_tag_alloc();
         *data = *from;
-        if(begin_access(uhf_worker) && select_tag(uhf_worker, des)) {
-            read_old_bank(uhf_worker, des, TIDBank); // tells the chip
-            twin = has_twin(uhf_worker, des);
-        }
-        if(!twin && !uhf_worker_stopping(uhf_worker)) {
+        if(!uhf_worker_stopping(uhf_worker)) {
             // A bank that the tag refuses is no reason not to write the rest. The EPC goes
             // last: until then the tag answers to its old one.
             copy_bank(uhf_worker, WRITE_USER, UserBank, data, des);
@@ -1153,7 +1324,6 @@ UHFWorkerEvent write_single_card(UHFWorker* uhf_worker) {
             copy_bank(uhf_worker, WRITE_EPC, EPCBank, data, des);
         }
         event = uhf_worker_stopping(uhf_worker) ? UHFWorkerEventAborted :
-                twin                            ? UHFWorkerEventManyTags :
                 !uhf_worker->refused            ? UHFWorkerEventSuccess :
                 uhf_worker->needs_pwd           ? UHFWorkerEventLocked :
                                                   UHFWorkerEventFail;
@@ -1178,8 +1348,8 @@ UHFWorkerEvent write_single_card(UHFWorker* uhf_worker) {
     return event;
 }
 
-// Look for the current tag, and get ready to change it if it is the only one around.
-static UHFWorkerEvent access_current_tag(UHFWorker* uhf_worker) {
+// The same for a tag without a serial number in its TID, which has to be the only one around.
+static UHFWorkerEvent access_lone_tag(UHFWorker* uhf_worker) {
     UHFTag* current = uhf_worker->uhf_tag_wrapper->uhf_tag;
     UHFTag* uhf_tag;
     UHFWorkerEvent event = find_near_tag(uhf_worker, true, &uhf_tag);
@@ -1195,14 +1365,58 @@ static UHFWorkerEvent access_current_tag(UHFWorker* uhf_worker) {
     return event;
 }
 
+// Whether another tag than the current one is around.
+static bool hears_other(UHFWorker* uhf_worker, UHFTag* current, const uint8_t* tid) {
+    uhf_worker->module->tid_bits = 0;
+    end_access(uhf_worker);
+    bool other = false;
+    bool same_epc = false;
+    for(size_t i = 0; !other && i < UHF_WORKER_CHECK_TRIES; i++) {
+        if(uhf_worker_stopping(uhf_worker)) return false;
+        UHFEpc heard;
+        change_link(uhf_worker);
+        if(m100_single_poll(uhf_worker->module, &heard, NULL) != M100SuccessResponse) continue;
+        other = !uhf_epc_equal(&heard, &current->epc);
+        same_epc = true;
+    }
+    if(other || !same_epc) return other;
+    // a copy, or is it just hard to reach?
+    if(!begin_access(uhf_worker) || !select_tag(uhf_worker, current)) return false;
+    uhf_worker->module->access_pwd = 0;
+    for(size_t i = 0; !other && i < UHF_WORKER_CHECK_TRIES; i++) {
+        uint8_t answer[M100_TID_BYTES];
+        UHFEpc epc;
+        if(uhf_worker_stopping(uhf_worker)) return false;
+        other = read_serial(uhf_worker, current, answer, &epc) &&
+                memcmp(answer, tid, M100_TID_BYTES);
+    }
+    return other;
+}
+
+// Wait for the current tag, and get ready to change it. Goes by the TID, so it doesn't matter
+// what else is around, or if its EPC has changed.
+static UHFWorkerEvent access_current_tag(UHFWorker* uhf_worker, const UHFBank* tid) {
+    if(tid->size < M100_TID_BYTES) return access_lone_tag(uhf_worker);
+    UHFTag* current = uhf_worker->uhf_tag_wrapper->uhf_tag;
+    while(true) {
+        if(!begin_access(uhf_worker)) return UHFWorkerEventAborted;
+        UHFEpc epc = {0};
+        const UHFWorkerEvent event =
+            select_by_tid(uhf_worker, current, tid->data, UHF_WORKER_SAME_TID_READS, &epc);
+        if(event != UHFWorkerEventNoAnswer || epc.pc) return event; // it did answer, but rarely
+        if(hears_other(uhf_worker, current, tid->data)) return UHFWorkerEventWrongTag;
+    }
+}
+
 // The same for what can't be undone, or changes who can write to it: copies of a tag look like
 // one, except for the TID. Leaves the access password off.
 static UHFWorkerEvent access_only_tag(UHFWorker* uhf_worker, const UHFBank* tid) {
-    UHFWorkerEvent event = access_current_tag(uhf_worker);
+    UHFWorkerEvent event = access_current_tag(uhf_worker, tid);
     if(event != UHFWorkerEventSuccess) return event;
     if(!tid->size) return UHFWorkerEventNoAnswer; // a weak signal cut the read short
     UHFTag* uhf_tag = uhf_worker->uhf_tag_wrapper->uhf_tag;
     uhf_worker->module->access_pwd = 0; // a wrong one closes the TID
+    if(uhf_worker->module->tid_bits) return event;
     size_t silent = 0;
     for(size_t same = 0; same < UHF_WORKER_SAME_TID_READS;) {
         WriteCheck check = check_words(uhf_worker, uhf_tag, TIDBank, 0, tid->data, tid->size);
@@ -1433,7 +1647,9 @@ static M100ResponseType try_write(UHFWorker* uhf_worker, BankType bank) {
     if(status != M100SuccessResponse) return status;
     const uint16_t word = data[0] << 8 | data[1];
     bool maybe_changed = false;
+    uhf_worker->check_step |= 1; // stays there if this is the second time, with the password
     status = change_word(uhf_worker, bank, address, word ^ flip, &maybe_changed);
+    uhf_worker->check_step |= 2;
     if(!flip || !maybe_changed) return status;
     if(status == M100SuccessResponse && bank != EPCBank) {
         // some tags say yes and change nothing
@@ -1447,6 +1663,26 @@ static M100ResponseType try_write(UHFWorker* uhf_worker, BankType bank) {
 }
 
 // Find out which banks of the current tag can be written, and whether that takes the password.
+// The check flips the last bit of a short TID. Leave that out of what the tag is selected by, or
+// select by all of it again. Returns ManyTags if there is a tag around with only that bit different.
+static UHFWorkerEvent select_without_last_bit(UHFWorker* uhf_worker, bool without) {
+    M100Module* module = uhf_worker->module;
+    UHFTag* uhf_tag = uhf_worker->uhf_tag_wrapper->uhf_tag;
+    if(!module->tid_bits || uhf_tag->tid.size > M100_TID_BYTES) return UHFWorkerEventSuccess;
+    module->access_pwd = 0;
+    module->tid_bits = M100_TID_BYTES * 8 - without;
+    if(!select_tag(uhf_worker, uhf_tag)) return UHFWorkerEventAborted;
+    for(size_t same = 0; without && same < UHF_WORKER_SAME_TID_READS;) {
+        uint8_t tid[M100_TID_BYTES];
+        UHFEpc epc;
+        if(uhf_worker_stopping(uhf_worker)) return UHFWorkerEventAborted;
+        if(!read_serial(uhf_worker, uhf_tag, tid, &epc)) continue;
+        if(memcmp(tid, module->tid, M100_TID_BYTES)) return UHFWorkerEventManyTags;
+        same++;
+    }
+    return UHFWorkerEventSuccess;
+}
+
 static UHFWorkerEvent check_writable(UHFWorker* uhf_worker) {
     uhf_worker->not_put_back = false;
     UHFWorkerEvent event = access_only_tag(uhf_worker, &uhf_worker->uhf_tag_wrapper->uhf_tag->tid);
@@ -1454,8 +1690,12 @@ static UHFWorkerEvent check_writable(UHFWorker* uhf_worker) {
     uint32_t pwd;
     bool hidden;
     if(!get_tag_pwd(uhf_worker, &pwd, &hidden)) return UHFWorkerEventAborted;
-    static const BankType banks[] = {EPCBank, TIDBank, UserBank, RFUBank};
+    static const BankType banks[UHF_CHECK_BANKS] = {EPCBank, TIDBank, UserBank, RFUBank};
     for(size_t i = 0; i < COUNT_OF(banks); i++) {
+        uhf_worker->check_step = (i + 1) * UHF_CHECK_STEPS;
+        if(banks[i] == TIDBank) event = select_without_last_bit(uhf_worker, true);
+        if(banks[i] == UserBank) event = select_without_last_bit(uhf_worker, false);
+        if(event != UHFWorkerEventSuccess) return event;
         uhf_worker->module->access_pwd = 0;
         M100ResponseType status = try_write(uhf_worker, banks[i]);
         UHFWritable writable = status == M100SuccessResponse ? UHFWritableYes :
@@ -1676,7 +1916,8 @@ static bool read_words(
 // calibration words, have the tag do some writes to set up its power supply, then average
 // a number of sensor readings without the lowest and highest.
 static UHFWorkerEvent read_temperature(UHFWorker* uhf_worker) {
-    UHFWorkerEvent event = access_current_tag(uhf_worker);
+    UHFWorkerEvent event =
+        access_current_tag(uhf_worker, &uhf_worker->uhf_tag_wrapper->uhf_tag->tid);
     if(event != UHFWorkerEventSuccess) return event;
     uint16_t calibration[3];
     uint16_t first_word;
@@ -1752,6 +1993,7 @@ int32_t uhf_worker_task(void* ctx) {
     UHFWorker* uhf_worker = ctx;
     UHFWorkerEvent event;
     uhf_worker->changes_tag = false;
+    uhf_worker->module->tid_bits = 0;
     m100_expect_answer(uhf_worker->module);
     if(uhf_worker->state != UHFWorkerStateVerify && !is_target_read(uhf_worker)) {
         // it may be connected by now
@@ -1852,6 +2094,7 @@ void uhf_worker_start(
     uhf_worker->state = state;
     uhf_worker->callback = callback;
     uhf_worker->ctx = ctx;
+    uhf_worker->check_step = 0;
     furi_thread_start(uhf_worker->thread);
 }
 

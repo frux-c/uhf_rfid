@@ -19,6 +19,7 @@ typedef struct {
     uint32_t moving; // length of one pass in ms, 0 if it lies still
     uint8_t lost_write_replies; // the next writes work, but nobody hears about it
     bool tid_locked; // refuses writes to the TID
+    bool tid_changes; // like a Higgs 3: two bytes after the serial number differ from read to read
     bool tid_ignores_writes; // claims success and changes nothing
     bool epc_ignores_writes;
     bool keeps_umi; // the UMI bit of its PC is like any other
@@ -61,7 +62,8 @@ typedef struct {
     bool hides_region; // no answer when asked for it
     uint8_t channel; // unless it hops
     uint8_t mask[UHF_EPC_MAX_BYTES];
-    size_t mask_size;
+    size_t mask_bits;
+    bool mask_tid; // the mask is for the TID instead of the EPC
     bool by_flag, only_flagged; // how the last select and query settings pick a tag
     bool polling;
     // the serial line: percent of the replies that get lost, or arrive with a wrong byte

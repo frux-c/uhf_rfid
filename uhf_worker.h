@@ -5,7 +5,7 @@
 #include "uhf_module.h"
 #include "uhf_tag_list.h"
 
-#define UHF_WORKER_STACK_SIZE 2 * 1024
+#define UHF_WORKER_STACK_SIZE 3 * 1024
 
 typedef enum {
     // Init states
@@ -51,16 +51,24 @@ typedef enum {
     UHFWritableNoBank,
 } UHFWritable;
 
+#define UHF_CHECK_BANKS 4 // EPC, TID, User, RFU
+#define UHF_CHECK_STEPS 4 // for each of them
+
 typedef void (*UHFWorkerCallback)(UHFWorkerEvent event, void* ctx);
 
 #define UHF_WORKER_NEAR_TAGS_MAX 16
 #define UHF_WORKER_CHIP_ID_BYTES 4
 
+// How well a tag is heard
+typedef struct {
+    int32_t rssi_sum;
+    uint16_t heard; // times
+} UHFSignal;
+
 // A tag heard while looking which one to read or write
 typedef struct {
     UHFEpc epc;
-    int32_t rssi_sum;
-    uint16_t heard;
+    UHFSignal signal;
     UHFLink link; // where it last answered
 } UHFNearTag;
 
@@ -112,7 +120,10 @@ typedef struct UHFWorker {
     uint8_t lock_banks; // WriteMasks
     uint8_t lock_tried; // WriteMasks of banks that may have another lock now
     uint32_t lock_pwd; // the access password of the tag that was locked, 0 for none
-    UHFWritable writable[4]; // EPC, TID, User, RFU
+    UHFWritable writable[UHF_CHECK_BANKS];
+    // How far the writable check is: 0 while looking for the tag, then UHF_CHECK_STEPS for each
+    // bank up to the current one, plus what has been done with that one
+    volatile uint8_t check_step;
     bool not_put_back; // stopped while trying something out, and this word is still changed
     BankType changed_bank;
     uint16_t changed_address, changed_from;

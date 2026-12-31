@@ -839,7 +839,7 @@ static void test_write_closest(void) {
     }
 }
 
-// Not close enough to tell, or too close to a tag that would be selected along with it
+// Not close enough to tell
 static void test_write_not_the_closest(void) {
     static const struct {
         const char* other;
@@ -849,7 +849,8 @@ static void test_write_not_the_closest(void) {
     } cases[] = {
         {EPC_C, -42, 0, UHFWorkerEventManyTags},
         {EPC_C, -54, 0, UHFWorkerEventSuccess},
-        {EPC_A " 0000", -70, 0, UHFWorkerEventManyTags},
+        {EPC_A " 0000", -70, 0, UHFWorkerEventSuccess},
+        {EPC_A " 0000", -42, 0, UHFWorkerEventManyTags},
         // as measured with one under the antenna and one 15 cm away
         {EPC_C, -45, 85, UHFWorkerEventSuccess},
         {EPC_C, -38, 60, UHFWorkerEventManyTags},
@@ -882,6 +883,132 @@ static void test_write_not_the_closest(void) {
 }
 
 // The tag ignores the new EPC, and the one it should be a copy of lies nearby
+// Tags further away whose EPC is the same as that of the one to write, or starts the same. That
+// comes from cloning, or from making an EPC shorter.
+static void test_write_near_alike(void) {
+    static const struct {
+        const char *near, *far, *new;
+    } epcs[] = {
+        {EPC_A, EPC_B, "E280 6995"},
+        {EPC_A, "E280 6995 0000 400D 5BE7 F5E8", "E280 6995"},
+        {"E280 6995", EPC_A, "E280 6995 0000 5000"},
+        {"E280 6995", EPC_A, "1234"},
+        {"E280", EPC_A, EPC_A},
+        {EPC_C, EPC_C, "1539 0811"},
+        {EPC_C, EPC_C, "1539 0811 7419 0000"},
+        {EPC_C, "1539 0811 7419 AAAA", EPC_B},
+    };
+    for(size_t i = 0; i < COUNT_OF(epcs) * 12; i++) {
+        sim_reset();
+        for(size_t k = 0; k < i; k++)
+            sim_random(2);
+        SimTag* tag = sim_add_tag(epcs[i % COUNT_OF(epcs)].near, TID_A, "", RFU);
+        SimTag* far = sim_add_tag(epcs[i % COUNT_OF(epcs)].far, TID_C, "", RFU);
+        SimTag* other = sim_add_tag(EPC_B, TID_B, "", RFU);
+        tag->rssi = -45;
+        far->rssi = -60;
+        other->rssi = -62;
+        if(i & 1) tag->garbled = 30;
+        if(i & 2) tag->lost_write_replies = 3;
+        const UHFTag far_before = far->tag, other_before = other->tag;
+        const char* new = epcs[i % COUNT_OF(epcs)].new;
+        UHFWorker* worker = writing_worker(new);
+        CHECK(sim_run(worker, UHFWorkerStateWriteSingle, 60000) == UHFWorkerEventSuccess);
+        CHECK(HAS_EPC(&tag->tag, new) && worker->written == WRITE_EPC);
+        CHECK(!memcmp(&far->tag, &far_before, sizeof(far_before)));
+        CHECK(!memcmp(&other->tag, &other_before, sizeof(other_before)));
+        CHECK(!far->writes && !other->writes);
+        check_module_restored(worker, 26);
+        // the same EPC next to each other: there is no telling which one is meant
+        far->rssi = tag->rssi;
+        uhf_tag_set_epc_id(&far->tag, &tag->tag.epc);
+        const size_t writes = tag->writes;
+        CHECK(sim_run(worker, UHFWorkerStateWriteSingle, 60000) == UHFWorkerEventManyTags);
+        CHECK(tag->writes == writes && !far->writes);
+        sim_worker_free(worker);
+    }
+}
+
+static UHFWorker* reading_worker(const SimTag* tag);
+
+// The part after the serial number isn't always the same. It isn't another tag, then.
+static void test_changing_tid(void) {
+    static const char* const tid = "E200 3412 013A F800 0C32 6267 021B 016A 1005 5FFB FFFF DC40";
+    for(size_t i = 0; i < 12; i++) {
+        sim_reset();
+        SimTag* tag =
+            sim_add_tag("3757 4000 0000 0000 0000 0000", tid, "1234 5678", "0102 0304 0506 0708");
+        SimTag* far = sim_add_tag(EPC_C, TID_A, "", RFU);
+        SimTag* copy = sim_add_tag(EPC_C, TID_B, "", RFU);
+        tag->tid_changes = true;
+        tag->tid_locked = true;
+        tag->rssi = -53;
+        far->rssi = copy->rssi = -64;
+        if(i & 1) tag->garbled = 30;
+        UHFWorker* worker = writing_worker("3757 4000 0033");
+        CHECK(sim_run(worker, UHFWorkerStateWriteSingle, 20000) == UHFWorkerEventSuccess);
+        CHECK(HAS_EPC(&tag->tag, "3757 4000 0033") && (tag->tag.epc.pc & ~UHF_PC_UMI) == 0x1800);
+        worker->uhf_tag_wrapper->uhf_tag->tid = tag->tag.tid;
+        CHECK(sim_run(worker, UHFWorkerStateCheckWritable, 60000) == UHFWorkerEventSuccess);
+        CHECK(worker->writable[0] == UHFWritableYes && worker->writable[1] == UHFWritableNo);
+        worker->lock_banks = WRITE_EPC;
+        CHECK(sim_run(worker, UHFWorkerStateLockTag, 60000) == UHFWorkerEventSuccess);
+        CHECK(tag->locks && !far->lock_tries && !copy->lock_tries);
+        CHECK(!far->writes && !copy->writes);
+        sim_worker_free(worker);
+    }
+}
+
+// Two tags at the same distance: data that was edited goes to the tag that it came from
+static void test_write_edited_several(void) {
+    for(size_t i = 0; i < 20; i++) {
+        sim_reset();
+        for(size_t k = 0; k < i; k++)
+            sim_random(2);
+        SimTag* tag = sim_add_tag(EPC_A, TID_A, "", RFU);
+        SimTag* other = sim_add_tag(i & 1 ? EPC_A : EPC_C, TID_C, "", RFU);
+        UHFWorker* worker = writing_worker("E280 6995");
+        UHFTag* data = worker->uhf_tag_wrapper->uhf_tag;
+        data->tid = tag->tag.tid;
+        CHECK(sim_run(worker, UHFWorkerStateWriteSingle, 20000) == UHFWorkerEventManyTags);
+        CHECK(!tag->writes && !other->writes);
+        data->edited = WRITE_EPC;
+        CHECK(sim_run(worker, UHFWorkerStateWriteSingle, 20000) == UHFWorkerEventSuccess);
+        CHECK(HAS_EPC(&tag->tag, "E280 6995") && !other->writes);
+        // but not to any other one if that is gone
+        tag->absent = true;
+        SimTag* third = sim_add_tag(EPC_B, TID_B, "", RFU);
+        CHECK(sim_run(worker, UHFWorkerStateWriteSingle, 20000) == UHFWorkerEventManyTags);
+        CHECK(!other->writes && !third->writes);
+        sim_worker_free(worker);
+    }
+}
+
+// The next tag of the roll has the same TID except for the bit that the check changes
+static void test_check_writable_next_tid(void) {
+    SimTag* tag = sim_add_tag(EPC_A, TID_A, "", RFU);
+    SimTag* next = sim_add_tag(EPC_C, "E280 6995 2000 500D 5BE7 F5E6", "", RFU);
+    UHFWorker* worker = reading_worker(tag);
+    CHECK(sim_run(worker, UHFWorkerStateCheckWritable, 60000) == UHFWorkerEventManyTags);
+    CHECK(!next->writes && !next->changes && !worker->not_put_back);
+    next->absent = true;
+    CHECK(sim_run(worker, UHFWorkerStateCheckWritable, 60000) == UHFWorkerEventSuccess);
+    CHECK(worker->writable[1] == UHFWritableYes);
+    CHECK(tag->tag.tid.data[11] == 0xE7);
+    sim_worker_free(worker);
+}
+
+// Without a serial number in the TID, tags with the same EPC can't be told apart
+static void test_write_near_alike_no_serial(void) {
+    SimTag* tag = sim_add_tag(EPC_A, "E280 6995", "", RFU);
+    SimTag* far = sim_add_tag(EPC_A, "E280 6915", "", RFU);
+    far->rssi = -70;
+    UHFWorker* worker = writing_worker(EPC_B);
+    CHECK(sim_run(worker, UHFWorkerStateWriteSingle, 60000) == UHFWorkerEventManyTags);
+    CHECK(!tag->writes && !far->writes);
+    sim_worker_free(worker);
+}
+
 static void test_write_ignored_near_original(void) {
     SimTag* tag = sim_add_tag(EPC_A, TID_A, "", RFU);
     SimTag* original = sim_add_tag(EPC_B, TID_B, "", RFU);
@@ -1069,6 +1196,7 @@ static void test_write_weak_tag(void) {
         total += sim_run_time();
         sim_worker_free(worker);
     }
+    if(getenv("VERBOSE")) printf("  weak: %u ms\n", (unsigned)total / 40);
     CHECK(total / 40 < 5200);
 }
 
@@ -1274,8 +1402,8 @@ static void test_write_mix_calls_another(void) {
     tag->rssi = -40;
     other->rssi = -60;
     UHFWorker* worker = writing_worker(EPC_B);
-    CHECK(sim_run(worker, UHFWorkerStateWriteSingle, 20000) == UHFWorkerEventAborted);
-    CHECK(tag->writes == 1 && !other->writes);
+    CHECK(sim_run(worker, UHFWorkerStateWriteSingle, 20000) == UHFWorkerEventSuccess);
+    CHECK(HAS_EPC(&tag->tag, EPC_B) && !other->writes);
     sim_worker_free(worker);
 }
 
@@ -1409,21 +1537,20 @@ static void test_kill(void) {
     worker->uhf_tag_wrapper->uhf_tag->tid = tag->tag.tid;
     tag->max_power = 21;
     tag->garbled = 30;
-    // never with others around, not even far away, nor another tag than the one that was read
+    // never another tag than the one that was read
     SimTag* other = sim_add_tag(EPC_C, TID_C, "", "0102 0304");
     other->rssi = -80;
-    CHECK(sim_run(worker, UHFWorkerStateKillTag, 20000) == UHFWorkerEventManyTags);
     tag->absent = true;
     CHECK(sim_run(worker, UHFWorkerStateKillTag, 20000) == UHFWorkerEventWrongTag);
     CHECK(!tag->kill_tries && !other->kill_tries && !other->absent);
     tag->absent = false;
-    other->absent = true;
     worker->kill_pwd = 0x01020305; // wrong
     CHECK(sim_run(worker, UHFWorkerStateKillTag, 20000) == UHFWorkerEventFail);
     CHECK(!tag->absent);
     worker->kill_pwd = 0x01020304;
     CHECK(sim_run(worker, UHFWorkerStateKillTag, 20000) == UHFWorkerEventSuccess);
-    CHECK(tag->absent);
+    CHECK(tag->absent && !other->kill_tries && !other->absent);
+    other->absent = true;
     check_module_restored(worker, 26);
     // a tag without a kill password can't be killed
     sim_add_tag(EPC_A, TID_A, "", RFU);
@@ -1441,7 +1568,19 @@ static void test_kill_not_a_copy(void) {
         UHFWorker* worker = writing_worker(EPC_A);
         worker->uhf_tag_wrapper->uhf_tag->tid = tag->tag.tid;
         worker->kill_pwd = 0x01020304;
-        CHECK(sim_run(worker, UHFWorkerStateKillTag, 20000) == UHFWorkerEventWrongTag);
+        tag->absent = i & 1;
+        CHECK(
+            sim_run(worker, UHFWorkerStateKillTag, 20000) ==
+            (i & 1 ? UHFWorkerEventWrongTag : UHFWorkerEventSuccess));
+        CHECK(tag->absent && !copy->kill_tries && !copy->absent);
+        // a copy of the TID, too
+        tag->absent = copy->absent = false;
+        tag->kill_tries = 0;
+        copy->tag.tid = tag->tag.tid;
+        set_bank(&copy->tag.tid, TID_A);
+        UHFEpc epc = {.pc = 0x3000, .size = 12, .data = {0x12}};
+        uhf_tag_set_epc_id(&copy->tag, &epc);
+        CHECK(sim_run(worker, UHFWorkerStateKillTag, 20000) == UHFWorkerEventManyTags);
         CHECK(!tag->kill_tries && !copy->kill_tries);
         sim_worker_free(worker);
     }
@@ -1604,22 +1743,23 @@ static void test_lock_stopped(void) {
 static void test_lock_only_the_right_tag(void) {
     SimTag* tag = sim_add_tag(EPC_A, TID_A, "", "0102 0304 1122 3344");
     SimTag* other = sim_add_tag(EPC_C, TID_C, "", "0102 0304 1122 3344");
-    other->rssi = -80;
     UHFWorker* worker = reading_worker(tag);
     worker->lock_banks = WRITE_EPC;
+    const UHFTag before = other->tag;
     const UHFWorkerState states[] = {UHFWorkerStateLockTag, UHFWorkerStateCheckWritable};
-    for(size_t i = 0; i < COUNT_OF(states); i++) {
-        tag->absent = other->absent = false;
-        CHECK(sim_run(worker, states[i], 20000) == UHFWorkerEventManyTags);
+    for(size_t i = 0; i < COUNT_OF(states) * 3; i++) {
+        const UHFWorkerState state = states[i % COUNT_OF(states)];
+        // the second time it is a copy, which differs only in the TID
+        if(i == 2) other->tag.epc = tag->tag.epc;
+        // and then the tag has another EPC than when it was read
+        if(i == 4) uhf_tag_set_epc_id(&tag->tag, &before.epc);
         tag->absent = true;
-        CHECK(sim_run(worker, states[i], 20000) == UHFWorkerEventWrongTag);
+        CHECK(sim_run(worker, state, 20000) == UHFWorkerEventWrongTag);
+        tag->absent = false;
+        CHECK(sim_run(worker, state, 60000) == UHFWorkerEventSuccess);
+        CHECK(!other->lock_tries && !other->writes);
     }
-    // a copy, which differs only in the TID
-    other->tag.epc = tag->tag.epc;
-    for(size_t i = 0; i < COUNT_OF(states); i++) {
-        CHECK(sim_run(worker, states[i], 20000) == UHFWorkerEventWrongTag);
-    }
-    CHECK(!tag->lock_tries && !other->lock_tries && !tag->writes && !other->writes);
+    CHECK(tag->lock_tries && tag->locks && !other->locks);
     sim_worker_free(worker);
 }
 
@@ -1636,6 +1776,7 @@ static void check_writable(
     CHECK(worker->writable[1] == tid);
     CHECK(worker->writable[2] == user);
     CHECK(worker->writable[3] == rfu);
+    CHECK(worker->check_step / UHF_CHECK_STEPS == UHF_CHECK_BANKS);
     // whatever it tried, the tag is what it was, except for a UMI bit of its own
     UHFTag after = tag->tag;
     if(!tag->keeps_umi && (after.epc.pc ^ before.epc.pc) == UHF_PC_UMI) after.epc = before.epc;
@@ -2387,15 +2528,14 @@ static void test_switch_pc_written(void) {
     // not the original, nor with that around
     SimTag* original = sim_add_tag(EPC_B, TID_B, "0000 0000", RFU);
     sim_set_pc(original, 0x3400);
-    CHECK(switch_pc(worker, UHF_PC_UMI) == UHFWorkerEventManyTags);
     tag->absent = true;
     CHECK(switch_pc(worker, UHF_PC_UMI) == UHFWorkerEventWrongTag);
-    CHECK(!original->changes);
-    original->absent = true;
     tag->absent = false;
     CHECK(switch_pc(worker, UHF_PC_UMI) == UHFWorkerEventSuccess);
     CHECK(tag->tag.epc.pc == 0x3400 && !uhf_worker_get_pc_difference(worker));
     CHECK(!memcmp(from, &from_before, sizeof(from_before)));
+    CHECK(!original->changes);
+    original->absent = true;
 
     // a full copy even has its TID, so only the PC tells them apart
     set_bank(&tag->tag.user, "0000 0000");
@@ -2714,7 +2854,8 @@ static void test_unplugged(void) {
             sim_worker_free(worker);
         }
         CHECK(lost > 0);
-        CHECK(longest < 4000);
+        // it also tries for a while to put back what the check has changed
+        CHECK(longest < (state == UHFWorkerStateCheckWritable ? 6000 : 4000));
         if(getenv("VERBOSE"))
             printf("  state %d: %zu lost, at most %u ms\n", state, lost, longest);
     }
@@ -2885,6 +3026,11 @@ int main(void) {
         TEST(late_lock_reply),
         TEST(lock_stopped),
         TEST(lock_only_the_right_tag),
+        TEST(write_near_alike),
+        TEST(changing_tid),
+        TEST(write_edited_several),
+        TEST(check_writable_next_tid),
+        TEST(write_near_alike_no_serial),
         TEST(check_writable),
         TEST(check_writable_stopped),
         TEST(led),

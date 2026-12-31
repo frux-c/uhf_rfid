@@ -146,12 +146,13 @@ static bool m100_send_simple(M100Module* module, const uint8_t* cmd, size_t cmd_
 }
 
 // Classify an error response (command byte 0xFF) to a command for uhf_tag.
-static M100ResponseType m100_error_response(Buffer* buffer, UHFTag* uhf_tag) {
+static M100ResponseType
+    m100_error_response(const M100Module* module, Buffer* buffer, UHFTag* uhf_tag) {
     uint8_t code = buffer->size > M100_FRAME_OVERHEAD ? buffer->data[5] : 0;
     // after the code come the length, PC and EPC of the tag, if there was one: it can be
     // another tag that answered
     size_t epc_size = uhf_tag_get_epc_size(uhf_tag);
-    if(buffer->size > M100_FRAME_OVERHEAD + 1U &&
+    if(!module->tid_bits && buffer->size > M100_FRAME_OVERHEAD + 1U &&
        (buffer->size < M100_FRAME_OVERHEAD + 4U + epc_size || buffer->data[6] != 2U + epc_size ||
         memcmp(buffer->data + 9, uhf_tag_get_epc(uhf_tag), epc_size) != 0)) {
         return M100ValidationFail;
@@ -323,6 +324,7 @@ M100ResponseType m100_set_select(M100Module* module, UHFTag* uhf_tag) {
     if(mask_length_bytes > M100_SELECT_MASK_MAX_BYTES) {
         mask_length_bytes = M100_SELECT_MASK_MAX_BYTES;
     }
+    if(module->tid_bits) mask_length_bytes = M100_TID_BYTES;
     // payload: sel param(1) + ptr(4) + mask len(1) + truncate(1) + mask
     size_t payload_len = 7 + mask_length_bytes;
     size_t cmd_length = M100_HEADER_SIZE + payload_len + 2;
@@ -331,14 +333,14 @@ M100ResponseType m100_set_select(M100Module* module, UHFTag* uhf_tag) {
     cmd[4] = payload_len & 0xFF;
     // Set the SL flag of the tag with this EPC, and clear that of all others. Going by the
     // session flag instead, a tag that misses this command counts as selected.
-    cmd[5] = 0x81; // target SL, action 0, mem bank EPC
+    cmd[5] = module->tid_bits ? 0x82 : 0x81; // target SL, action 0, mem bank TID or EPC
     cmd[6] = 0x00; // ptr: EPC data begins at bit 0x20, after CRC and PC
     cmd[7] = 0x00;
     cmd[8] = 0x00;
-    cmd[9] = 0x20;
-    cmd[10] = mask_length_bytes * 8; // mask length in bits
+    cmd[9] = module->tid_bits ? 0x00 : 0x20;
+    cmd[10] = module->tid_bits ? module->tid_bits : mask_length_bytes * 8; // in bits
     cmd[11] = 0x00; // no truncate
-    memcpy(&cmd[12], uhf_tag_get_epc(uhf_tag), mask_length_bytes);
+    memcpy(&cmd[12], module->tid_bits ? module->tid : uhf_tag_get_epc(uhf_tag), mask_length_bytes);
     cmd[cmd_length - 2] = checksum(cmd + 1, cmd_length - 3);
     cmd[cmd_length - 1] = FRAME_END;
 
@@ -382,7 +384,7 @@ M100ResponseType m100_kill(M100Module* module, UHFTag* uhf_tag, uint32_t kill_pw
     M100ResponseType rp_type = setup_and_send_rx(module, cmd, length);
     if(rp_type != M100SuccessResponse) return rp_type;
     Buffer* buffer = module->uart->buffer;
-    if(buffer->data[2] == M100_CMD_ERROR) return m100_error_response(buffer, uhf_tag);
+    if(buffer->data[2] == M100_CMD_ERROR) return m100_error_response(module, buffer, uhf_tag);
     return M100SuccessResponse;
 }
 
@@ -412,7 +414,7 @@ M100ResponseType
     M100ResponseType rp_type = setup_and_send_rx(module, cmd, length);
     if(rp_type != M100SuccessResponse) return rp_type;
     Buffer* buffer = module->uart->buffer;
-    if(buffer->data[2] == M100_CMD_ERROR) return m100_error_response(buffer, uhf_tag);
+    if(buffer->data[2] == M100_CMD_ERROR) return m100_error_response(module, buffer, uhf_tag);
     return M100SuccessResponse;
 }
 
@@ -446,6 +448,15 @@ static void m100_put_address(
     cmd[13] = word_count & 0xFF;
 }
 
+void m100_get_answered_epc(const M100Module* module, UHFEpc* epc) {
+    const uint8_t* data = uhf_buffer_get_data(module->uart->buffer);
+    // payload: UL(1) + PC(2) + EPC + data
+    epc->size = MIN(data[M100_HEADER_SIZE] - 2, UHF_EPC_MAX_BYTES);
+    epc->pc = data[M100_HEADER_SIZE + 1] << 8 | data[M100_HEADER_SIZE + 2];
+    epc->crc = 0;
+    memcpy(epc->data, data + M100_HEADER_SIZE + 3, epc->size);
+}
+
 M100ResponseType m100_read_words(
     M100Module* module,
     UHFTag* uhf_tag,
@@ -476,12 +487,15 @@ M100ResponseType m100_read_words(
            (data[5] & 0xF0) != M100_ERROR_GEN2_READ) {
             return M100ValidationFail;
         }
-        return m100_error_response(buffer, uhf_tag);
+        return m100_error_response(module, buffer, uhf_tag);
     }
 
     uint16_t payload_len = ((uint16_t)data[3] << 8) | data[4];
     // payload: UL(1) + PC(2) + EPC + data
-    size_t ptr_offset = M100_HEADER_SIZE + 3U + uhf_tag_get_epc_size(uhf_tag);
+    // (a tag selected by its TID can have any EPC, like half of a new one)
+    const bool by_tid = module->tid_bits && data[M100_HEADER_SIZE] >= 2;
+    const size_t epc_size = by_tid ? data[M100_HEADER_SIZE] - 2U : uhf_tag_get_epc_size(uhf_tag);
+    size_t ptr_offset = M100_HEADER_SIZE + 3U + epc_size;
     size_t frame_size = uhf_buffer_get_size(buffer);
     if(payload_len < ptr_offset - M100_HEADER_SIZE || ptr_offset + 2 > frame_size) {
         return M100ValidationFail;
@@ -489,11 +503,9 @@ M100ResponseType m100_read_words(
     // the select mask also matches longer EPCs that start the same: make sure that the
     // right tag answered (UL is the length of PC + EPC)
     if((module->match_pc && (uint16_t)(data[6] << 8 | data[7]) != uhf_tag->epc.pc) ||
-       data[M100_HEADER_SIZE] != 2U + uhf_tag_get_epc_size(uhf_tag) ||
-       memcmp(
-           data + M100_HEADER_SIZE + 3U,
-           uhf_tag_get_epc(uhf_tag),
-           uhf_tag_get_epc_size(uhf_tag)) != 0) {
+       data[M100_HEADER_SIZE] != 2U + epc_size ||
+       (!by_tid &&
+        memcmp(data + M100_HEADER_SIZE + 3U, uhf_tag_get_epc(uhf_tag), epc_size) != 0)) {
         return M100ValidationFail;
     }
     size_t bank_data_length = payload_len - (ptr_offset - M100_HEADER_SIZE);
@@ -544,7 +556,7 @@ static M100ResponseType m100_write_words(
     M100ResponseType rp_type = setup_and_send_rx(module, cmd, cmd_length);
     if(rp_type != M100SuccessResponse) return rp_type;
     Buffer* buffer = module->uart->buffer;
-    if(buffer->data[2] == M100_CMD_ERROR) return m100_error_response(buffer, uhf_tag);
+    if(buffer->data[2] == M100_CMD_ERROR) return m100_error_response(module, buffer, uhf_tag);
     return M100SuccessResponse;
 }
 

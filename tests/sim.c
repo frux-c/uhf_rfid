@@ -163,13 +163,25 @@ static bool powered(const SimTag* tag) {
     return sim.power + 2 >= middle && sim.power <= middle + 2;
 }
 
+static bool is_flagged(const SimTag* tag) {
+    const uint8_t* data = sim.mask_tid ? tag->tag.tid.data : tag->tag.epc.data;
+    const size_t size = sim.mask_tid ? tag->tag.tid.size : tag->tag.epc.size;
+    if(size * 8 < sim.mask_bits || memcmp(data, sim.mask, sim.mask_bits / 8)) return false;
+    const size_t rest = sim.mask_bits % 8;
+    return !rest || !((data[sim.mask_bits / 8] ^ sim.mask[sim.mask_bits / 8]) >> (8 - rest));
+}
+
+static bool answers_poll(const SimTag* tag) {
+    return in_range(tag) && (!sim.only_flagged || is_flagged(tag));
+}
+
 // Tags answer in turn, which is about what the slots of an inventory round come down to
 static uint32_t rounds_left;
 static size_t turn;
 static void poll_once(uint8_t type) {
     size_t present = 0;
     for(size_t i = 0; i < sim.tag_count; i++) {
-        if(in_range(&sim.tags[i])) present++;
+        if(answers_poll(&sim.tags[i])) present++;
     }
     if(!present) {
         reply_error(0x15, NULL, INVENTORY_REPLY_MS);
@@ -177,7 +189,7 @@ static void poll_once(uint8_t type) {
     }
     size_t pick = turn++ % present;
     for(size_t i = 0; i < sim.tag_count; i++) {
-        if(!in_range(&sim.tags[i]) || pick--) continue;
+        if(!answers_poll(&sim.tags[i]) || pick--) continue;
         if(sim_random(100) < sim.tags[i].quiet || !tuned(&sim.tags[i])) break;
         const UHFEpc* epc = &sim.tags[i].tag.epc;
         uint8_t payload[5 + UHF_EPC_MAX_BYTES] = {0, epc->pc >> 8, epc->pc & 0xFF};
@@ -220,8 +232,7 @@ static SimTag* selected_tag(void) {
     SimTag* last = NULL;
     for(size_t i = 0; i < sim.tag_count; i++) {
         SimTag* tag = &sim.tags[i];
-        if(in_range(tag) && tag->tag.epc.size >= sim.mask_size &&
-           memcmp(tag->tag.epc.data, sim.mask, sim.mask_size) == 0) {
+        if(in_range(tag) && is_flagged(tag)) {
             last = tag;
             if(!skip--) break;
         }
@@ -300,6 +311,8 @@ static void read_memory(const uint8_t* cmd) {
     if(!check_password(tag, cmd, &open)) return;
     uint8_t memory[4 + UHF_BANK_MAX_BYTES];
     size_t memory_size = get_bank(tag, bank, memory);
+    if(bank == TIDBank && tag->tid_changes)
+        memory[14] = sim_random(256), memory[15] = sim_random(256);
     if(bank == RFUBank && address == 8) tag->led_reads++;
     if(bank == RFUBank && address == 16 && size == 2 && tag->sensor_code) {
         memory[16] = 0x30 | tag->sensor_code >> 8; // the top 4 bits aren't part of it
@@ -522,10 +535,12 @@ static void handle(const uint8_t* cmd) {
         if(!sim.hides_region) reply(1, 0x08, &sim.region, 1, 4);
         break;
     case 0x0C:
-        assert(cmd[5] == 0x81);
+        assert(cmd[5] == 0x81 || cmd[5] == 0x82);
+        sim.mask_tid = cmd[5] == 0x82;
+        assert(cmd[9] == (sim.mask_tid ? 0 : 0x20));
         sim.by_flag = true;
-        sim.mask_size = cmd[10] / 8;
-        memcpy(sim.mask, cmd + 12, sim.mask_size);
+        sim.mask_bits = cmd[10];
+        memcpy(sim.mask, cmd + 12, (sim.mask_bits + 7) / 8);
         reply_ok(0x0C);
         break;
     case 0x0E:
@@ -546,7 +561,8 @@ static void handle(const uint8_t* cmd) {
         sim.polled_at_power = sim.power;
         sim.polled_at_q = sim.query_q;
         // an inventory has to find everything, a single poll is for the closest
-        if(cmd[2] == 0x27 ? sim.query_q < 3 : sim.query_q != 4) sim.bad_polls++;
+        if(cmd[2] == 0x27 ? sim.query_q < 3 : sim.query_q != (sim.only_flagged ? 1 : 4))
+            sim.bad_polls++;
         if(sim.power > sim.expected_power) sim.bad_polls++;
         sim.polling = cmd[2] == 0x27;
         if(!sim.polling)
