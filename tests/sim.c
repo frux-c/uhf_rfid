@@ -332,6 +332,28 @@ static void reply_write(const SimTag* tag) {
     reply(1, 0x49, payload, 4 + epc->size, ANSWER_MS);
 }
 
+// The UMI bit that a tag shows when this PC is written
+static uint16_t get_umi(const SimTag* tag, uint16_t pc) {
+    const UHFBank* user = &tag->tag.user;
+    if(tag->keeps_umi) return pc & UHF_PC_UMI;
+    if(tag->fixed_umi) return tag->tag.epc.pc & UHF_PC_UMI;
+    if(!tag->umi_word) return user->size ? UHF_PC_UMI : 0;
+    const uint16_t word = user->data[0] << 8 | user->data[1];
+    return user->size && word & tag->umi_word ? UHF_PC_UMI : 0;
+}
+
+void sim_set_pc(SimTag* tag, uint16_t pc) {
+    UHFEpc* epc = &tag->tag.epc;
+    epc->pc = pc;
+    uint8_t data[2 + UHF_EPC_MAX_BYTES] = {epc->pc >> 8, epc->pc & 0xFF};
+    memcpy(data + 2, epc->data, epc->size);
+    epc->crc = crc16_genibus(data, 2 + epc->size);
+}
+
+static void write_pc(SimTag* tag, uint16_t pc) {
+    sim_set_pc(tag, (pc & ~UHF_PC_UMI) | get_umi(tag, pc));
+}
+
 static void write_memory(const uint8_t* cmd) {
     uint8_t bank = cmd[9];
     size_t address = (cmd[10] << 8 | cmd[11]) * 2, size = (cmd[12] << 8 | cmd[13]) * 2;
@@ -370,16 +392,8 @@ static void write_memory(const uint8_t* cmd) {
     if(memcmp(memory + address, cmd + 14, size)) tag->changes++;
     if(bank == EPCBank && address) {
         assert(address == 2 && size == 2); // the PC, only for a check
-        UHFEpc* epc = &tag->tag.epc;
-        epc->pc = cmd[14] << 8 | cmd[15];
-        if(!tag->keeps_umi) {
-            epc->pc &= ~UHF_PC_UMI;
-            if(tag->tag.user.size) epc->pc |= UHF_PC_UMI;
-        }
-        assert(epc->pc >> 11 == epc->size / 2);
-        memory[2] = epc->pc >> 8;
-        memory[3] = epc->pc & 0xFF;
-        epc->crc = crc16_genibus(memory + 2, 2 + epc->size);
+        write_pc(tag, cmd[14] << 8 | cmd[15]);
+        assert(tag->tag.epc.pc >> 11 == tag->tag.epc.size / 2);
     } else if(bank == EPCBank && !tag->epc_ignores_writes) {
         assert(address == 0);
         UHFEpc* epc = &tag->tag.epc;
@@ -396,19 +410,16 @@ static void write_memory(const uint8_t* cmd) {
             reply_error(0x10, NULL, ANSWER_MS);
             return;
         }
-        epc->pc = (cmd[16] << 8 | cmd[17]) & ~UHF_PC_UMI;
-        if(tag->tag.user.size) epc->pc |= UHF_PC_UMI; // the tag sets this itself
-        epc->size = (epc->pc >> 11) * 2;
+        epc->size = (cmd[16] >> 3) * 2;
         memcpy(epc->data, cmd + 18, size - 4);
-        memcpy(memory + 2, cmd + 16, size - 2);
-        memory[2] = epc->pc >> 8;
-        epc->crc = crc16_genibus(memory + 2, 2 + epc->size);
+        write_pc(tag, cmd[16] << 8 | cmd[17]);
     } else if(bank == UserBank && tag->user_ends_early && address >= 64) {
     } else if(bank != EPCBank && !(bank == TIDBank && tag->tid_ignores_writes)) {
         UHFBank* data = bank == TIDBank  ? &tag->tag.tid :
                         bank == UserBank ? &tag->tag.user :
                                            &tag->tag.rfu;
         memcpy(data->data + address, cmd + 14, size);
+        if(bank == UserBank && tag->umi_word) write_pc(tag, tag->tag.epc.pc);
     }
     if(tag->lost_write_replies) {
         tag->lost_write_replies--;

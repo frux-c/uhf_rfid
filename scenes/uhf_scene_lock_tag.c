@@ -2,6 +2,10 @@
 
 // Locks or unlocks the current tag, as chosen in the lock scene
 
+static bool uhf_scene_lock_tag_unlocks(const UHFWorker* worker) {
+    return worker->lock_action == M100LockOpen || worker->lock_action == M100LockOpenForever;
+}
+
 static void uhf_scene_lock_tag_worker_callback(UHFWorkerEvent event, void* ctx) {
     UHFApp* uhf_app = ctx;
     if(event == UHFWorkerEventAborted) return;
@@ -26,8 +30,8 @@ void uhf_scene_lock_tag_on_enter(void* ctx) {
     Popup* popup = uhf_app->popup;
     popup_set_header(
         popup,
-        uhf_app->worker->lock_action == M100LockOpen ? "Unlocking\n[UHF] RFID\nTag" :
-                                                       "Locking\n[UHF] RFID\nTag",
+        uhf_scene_lock_tag_unlocks(uhf_app->worker) ? "Unlocking\n[UHF] RFID\nTag" :
+                                                      "Locking\n[UHF] RFID\nTag",
         68,
         30,
         AlignLeft,
@@ -49,7 +53,7 @@ static void uhf_scene_lock_tag_show_done(UHFApp* uhf_app) {
     uhf_show_message(
         uhf_app,
         &I_DolphinHappyFlip_59x63,
-        worker->lock_action == M100LockOpen ? "Unlocked" : "Locked",
+        uhf_scene_lock_tag_unlocks(worker) ? "Unlocked" : "Locked",
         text,
         NULL);
 }

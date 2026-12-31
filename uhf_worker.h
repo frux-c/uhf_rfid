@@ -22,6 +22,7 @@ typedef enum {
     UHFWorkerStateKillTag, // with kill_pwd
     UHFWorkerStateLockTag, // lock_banks, as lock_action says
     UHFWorkerStateCheckWritable, // which banks can be written, into writable
+    UHFWorkerStateSwitchPc, // to a PC with wanted_umi, see switch_written
     // Transition
     UHFWorkerStateStop,
 } UHFWorkerState;
@@ -98,7 +99,12 @@ typedef struct UHFWorker {
     uint8_t lock_banks; // WriteMasks
     uint32_t lock_pwd; // the access password of the tag that was locked, 0 for none
     UHFWritable writable[4]; // EPC, TID, User, RFU
-    bool not_put_back; // stopped during UHFWorkerStateCheckWritable, and a bit is still changed
+    bool not_put_back; // stopped while trying something out, and the tag is still changed
+    uint16_t wanted_umi; // UHF_PC_UMI or 0
+    bool wrong_tag; // it was another one, or a copy of it
+    bool switch_written; // switch the tag that was just written instead of the current one
+    UHFBank written_tid; // what that one has now
+    uint16_t old_user_word, new_user_word; // the first one, if switching the PC changed it
     int16_t temperature; // in tenths of a degree C, from UHFWorkerStateReadTemperature
     void* ctx;
 } UHFWorker;

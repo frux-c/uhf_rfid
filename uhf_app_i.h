@@ -188,6 +188,13 @@ bool uhf_show_message(
     const char* text,
     const char* action);
 
+/** Tell the user if the worker had to leave a tag with a word that isn't the original one. */
+void uhf_warn_not_put_back(UHFApp* uhf);
+
+/** Ask, then switch the PC of the current tag, or give the tag just written the one of the
+ *  original. */
+void uhf_open_switch_pc(UHFApp* uhf, bool written);
+
 void uhf_show_loading_popup(void* context, bool show);
 
 /** Check if memory is set to pattern

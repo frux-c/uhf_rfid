@@ -22,6 +22,8 @@ typedef struct {
     bool tid_ignores_writes; // claims success and changes nothing
     bool epc_ignores_writes;
     bool keeps_umi; // the UMI bit of its PC is like any other
+    bool fixed_umi; // that never changes
+    uint16_t umi_word; // it is set if the first User word has any of these; 0: if there is a bank
     bool accepts_same; // says yes to writes of what is there already, even if locked
     bool kill_reply_lost;
     uint16_t min_write_power; // says no to writes below that
@@ -77,6 +79,9 @@ extern Sim sim;
 
 /** Called whenever time passes during a run, if set. Returning true stops the run. */
 extern bool (*sim_watch)(UHFWorker* worker);
+
+/** Have a tag show this PC. */
+void sim_set_pc(SimTag* tag, uint16_t pc);
 
 /** Start over with a module that has been on for a while, and no tags. */
 void sim_reset(void);

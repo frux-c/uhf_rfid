@@ -11,6 +11,7 @@ static const char* const uhf_scene_lock_actions[] = {
     [M100LockWithPassword] = "Lock",
     [M100LockOpen] = "Unlock",
     [M100LockForever] = "Lock Forever",
+    [M100LockOpenForever] = "Unlock Forever",
 };
 
 static const struct {
@@ -86,12 +87,14 @@ bool uhf_scene_lock_on_event(void* ctx, SceneManagerEvent event) {
         notification_message(uhf_app->notifications, &sequence_error);
         return true;
     }
-    if(uhf_app->worker->lock_action == M100LockForever && !uhf_show_message(
-                                                              uhf_app,
-                                                              &I_WarningDolphinFlip_45x42,
-                                                              "Lock Forever?",
-                                                              "Nobody can\nundo this",
-                                                              "Lock")) {
+    const M100LockAction action = uhf_app->worker->lock_action;
+    const bool lock = action == M100LockForever;
+    if((lock || action == M100LockOpenForever) && !uhf_show_message(
+                                                      uhf_app,
+                                                      &I_WarningDolphinFlip_45x42,
+                                                      lock ? "Lock Forever?" : "Unlock\nForever?",
+                                                      "Nobody can\nundo this",
+                                                      lock ? "Lock" : "Unlock")) {
         return true;
     }
     scene_manager_set_scene_state(uhf_app->scene_manager, UHFSceneLockTag, UHFWriteStepWrite);

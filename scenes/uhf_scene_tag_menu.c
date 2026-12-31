@@ -5,6 +5,7 @@ enum SubmenuIndex {
     SubmenuIndexInfo,
     SubmenuIndexWrite,
     SubmenuIndexCheckWritable,
+    SubmenuIndexSwitchPc,
     SubmenuIndexLock,
     SubmenuIndexKill,
 };
@@ -27,7 +28,7 @@ void uhf_scene_tag_menu_on_enter(void* ctx) {
         submenu, "Write to Tag", SubmenuIndexWrite, uhf_scene_tag_menu_submenu_callback, uhf_app);
 
     uhf_add_tag_menu_items(uhf_app, uhf_scene_tag_menu_submenu_callback);
-    // there is no such tag to lock or kill if it was made up here
+    // there is no such tag to change if it was made up here
     if(scene_manager_has_previous_scene(uhf_app->scene_manager, UHFSceneReadTagSuccess)) {
         submenu_add_item(
             submenu,
@@ -35,6 +36,14 @@ void uhf_scene_tag_menu_on_enter(void* ctx) {
             SubmenuIndexCheckWritable,
             uhf_scene_tag_menu_submenu_callback,
             uhf_app);
+        char label[24];
+        snprintf(
+            label,
+            sizeof(label),
+            "Switch PC to %04X",
+            uhf_tag_get_epc_pc(uhf_app->uhf_device->uhf_tag_wrapper->uhf_tag) ^ UHF_PC_UMI);
+        submenu_add_item(
+            submenu, label, SubmenuIndexSwitchPc, uhf_scene_tag_menu_submenu_callback, uhf_app);
         submenu_add_item(
             submenu, "Lock Tag", SubmenuIndexLock, uhf_scene_tag_menu_submenu_callback, uhf_app);
         submenu_add_item(
@@ -75,6 +84,9 @@ bool uhf_scene_tag_menu_on_event(void* ctx, SceneManagerEvent event) {
                    "Check")) {
                 scene_manager_next_scene(uhf_app->scene_manager, UHFSceneCheckWritable);
             }
+            consumed = true;
+        } else if(event.event == SubmenuIndexSwitchPc) {
+            uhf_open_switch_pc(uhf_app, false);
             consumed = true;
         } else if(event.event == SubmenuIndexLock) {
             // the TID of most tags is locked already

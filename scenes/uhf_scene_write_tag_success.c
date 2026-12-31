@@ -8,7 +8,8 @@
  *  1234 5678
  *  ◀ Again              Done ▶
  *
- *  If the tag shows another PC than the original, that and the reason come before the EPC.
+ *  If the tag shows another PC than the original, that and the reason come before the EPC. Then
+ *  there is a button to try and change that.
  */
 
 static void uhf_scene_write_tag_success_cat_pc(FuriString* text, const UHFWorker* worker) {
@@ -63,6 +64,14 @@ void uhf_scene_write_tag_success_on_enter(void* ctx) {
 
     widget_add_button_element(
         widget, GuiButtonTypeLeft, "Again", uhf_scene_write_tag_success_widget_callback, uhf_app);
+    if(uhf_worker_get_pc_difference(uhf_app->worker) & UHF_PC_UMI) {
+        widget_add_button_element(
+            widget,
+            GuiButtonTypeCenter,
+            "Fix PC",
+            uhf_scene_write_tag_success_widget_callback,
+            uhf_app);
+    }
     widget_add_button_element(
         widget, GuiButtonTypeRight, "Done", uhf_scene_write_tag_success_widget_callback, uhf_app);
     view_dispatcher_switch_to_view(uhf_app->view_dispatcher, UHFViewWidget);
@@ -90,6 +99,9 @@ bool uhf_scene_write_tag_success_on_event(void* ctx, SceneManagerEvent event) {
         if(event.event == GuiButtonTypeLeft) {
             // back to the write scene, which writes the next tag
             consumed = scene_manager_previous_scene(uhf_app->scene_manager);
+        } else if(event.event == GuiButtonTypeCenter) {
+            uhf_open_switch_pc(uhf_app, true);
+            consumed = true;
         } else if(event.event == GuiButtonTypeRight) {
             consumed = uhf_scene_write_tag_success_done(uhf_app);
         }

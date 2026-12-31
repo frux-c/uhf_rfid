@@ -66,6 +66,7 @@ UHFTagListResult
             entry->rssi = rssi;
             entry->read.backoff = 0; // it moved, so reading it may work now
         }
+        entry->epc = *epc; // the PC may be another one now
         entry->last_seen = furi_get_tick();
         if(entry->count < UINT16_MAX) entry->count++;
         entry->read.link = *link; // it answers there

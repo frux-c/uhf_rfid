@@ -42,6 +42,7 @@ typedef enum {
     M100LockWithPassword, // only writable with the access password
     M100LockOpen,
     M100LockForever, // never writable again
+    M100LockOpenForever, // never locked again
 } M100LockAction;
 
 typedef struct {

@@ -370,8 +370,9 @@ M100ResponseType
     m100_lock(M100Module* module, UHFTag* uhf_tag, WriteMask bank, M100LockAction action) {
     // Two bits for each part of the memory: writing takes the password, and that never
     // changes again. The action has 10 of them, below a mask of those that it sets.
-    const uint32_t bits = action == M100LockForever ? 3 : 2;
-    const uint32_t value = action == M100LockOpen ? 0 : bits;
+    static const uint8_t masks[] = {2, 2, 3, 3}, values[] = {2, 0, 3, 1};
+    const uint32_t bits = masks[action];
+    const uint32_t value = values[action];
     const uint32_t parts = bank == WRITE_RFU ? 1 << 8 | 1 << 6 : // kill, access password
                                bank == WRITE_EPC ? 1 << 4 :
                            bank == WRITE_TID     ? 1 << 2 :

@@ -77,16 +77,7 @@ void uhf_scene_check_writable_on_exit(void* ctx) {
     UHFApp* uhf_app = ctx;
     uhf_worker_stop(uhf_app->worker);
     uhf_blink_stop(uhf_app);
-    if(uhf_app->worker->not_put_back) {
-        uhf_app->worker->not_put_back = false;
-        notification_message(uhf_app->notifications, &sequence_error);
-        uhf_show_message(
-            uhf_app,
-            &I_WarningDolphinFlip_45x42,
-            "Tag Changed",
-            "Write it back:\nWrite to Tag",
-            NULL);
-    }
+    uhf_warn_not_put_back(uhf_app);
     popup_reset(uhf_app->popup);
     widget_reset(uhf_app->widget);
 }
