@@ -39,6 +39,7 @@ typedef enum {
     UHFWorkerEventNoPassword, // the tag has none, so locking it would protect nothing
     UHFWorkerEventSamePc, // the tag just written has the PC already, or this is the original
     UHFWorkerEventWrongTag, // not the current one, or a copy of it. Nothing was changed.
+    UHFWorkerEventNoModule, // it isn't connected, or not any more
 } UHFWorkerEvent;
 
 // Whether a tag lets a bank be written
@@ -68,6 +69,9 @@ typedef struct UHFWorker {
     M100Module* module;
     UHFWorkerCallback callback;
     volatile UHFWorkerState state;
+    volatile bool ready; // the module was found, and hasn't been lost since
+    bool was_lost; // it may still have the settings for talking to a tag
+    bool changes_tag; // the last run got as far as sending a write or kill
     UHFTagWrapper* uhf_tag_wrapper;
     UHFTagList* tag_list;
     UHFNearTag near[UHF_WORKER_NEAR_TAGS_MAX]; // the one being written comes first

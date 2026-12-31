@@ -2631,6 +2631,175 @@ static void test_unreadable_neighbors(void) {
 
 #define TEST(name) {#name, test_##name}
 
+// The module is unplugged in the middle, at a tick picked by lose_module_after
+
+static uint32_t module_gone_at;
+
+static bool unplug_module(UHFWorker* worker) {
+    UNUSED(worker);
+    if(!sim.missing && furi_get_tick() >= module_gone_at) {
+        sim.missing = true;
+        sim.polling = false; // it has no power any more
+    }
+    return false;
+}
+
+static UHFWorker* worker_for_unplugging(UHFWorkerState state, size_t seed) {
+    sim_reset();
+    for(size_t k = 0; k < seed; k++)
+        sim_random(2);
+    SimTag* tag = sim_add_tag(EPC_A, TID_A, "1234 5678", "0000 0001 0000 0002");
+    UHFWorker* worker = sim_worker();
+    UHFTag* uhf_tag = uhf_tag_alloc();
+    *uhf_tag = tag->tag;
+    uhf_tag_wrapper_set_tag(worker->uhf_tag_wrapper, uhf_tag);
+    uhf_worker_set_target(worker, &tag->tag.epc, false);
+    worker->kill_pwd = 1;
+    worker->access_pwd = 2;
+    worker->lock_action = M100LockWithPassword;
+    worker->lock_banks = WRITE_EPC | WRITE_USER;
+    if(state == UHFWorkerStateWriteSingle) {
+        // onto a tag with other data
+        tag->tag.epc.data[0] ^= 0xFF;
+        tag->tag.user.data[0] ^= 0xFF;
+        worker->module->write_mask = WRITE_EPC | WRITE_USER;
+    }
+    if(state == UHFWorkerStateSwitchPc) {
+        worker->written_epc = tag->tag.epc;
+        worker->written_tid = tag->tag.tid;
+        worker->wanted_umi = tag->tag.epc.pc & UHF_PC_UMI ? 0 : UHF_PC_UMI;
+    }
+    return worker;
+}
+
+static const UHFWorkerState states_to_unplug[] = {
+    UHFWorkerStateDetectSingle,
+    UHFWorkerStateReadSelected,
+    UHFWorkerStateDetectMultiple,
+    UHFWorkerStateWriteSingle,
+    UHFWorkerStateFlashLed,
+    UHFWorkerStateReadTemperature,
+    UHFWorkerStateKillTag,
+    UHFWorkerStateLockTag,
+    UHFWorkerStateCheckWritable,
+    UHFWorkerStateSwitchPc,
+};
+
+static void test_unplugged(void) {
+    for(size_t i = 0; i < COUNT_OF(states_to_unplug); i++) {
+        const UHFWorkerState state = states_to_unplug[i];
+        size_t lost = 0;
+        uint32_t longest = 0;
+        for(uint32_t after = 0; after < 1500; after += 7) {
+            UHFWorker* worker = worker_for_unplugging(state, after);
+            module_gone_at = furi_get_tick() + after;
+            sim_watch = unplug_module;
+            UHFWorkerEvent event = sim_run(worker, state, 60000);
+            sim_watch = NULL;
+            if(!sim.missing) { // it was done before that
+                sim_worker_free(worker);
+                continue;
+            }
+            // Success and refusals are from before. It never blames the tag.
+            CHECK(event != UHFWorkerEventAborted && event != UHFWorkerEventNoAnswer);
+            if(event == UHFWorkerEventNoModule) {
+                lost++;
+                CHECK(!worker->ready);
+                uint32_t took = sim_run_time() - after;
+                if(took > longest) longest = took;
+            }
+            // starting again looks for it, and says so
+            CHECK(sim_run(worker, state, 60000) == UHFWorkerEventNoModule);
+            CHECK(sim_run_time() < 5000);
+            sim_worker_free(worker);
+        }
+        CHECK(lost > 0);
+        CHECK(longest < 4000);
+        if(getenv("VERBOSE"))
+            printf("  state %d: %zu lost, at most %u ms\n", state, lost, longest);
+    }
+}
+
+// Back works while the module is gone, too, and before that was noticed
+static void test_unplugged_back(void) {
+    for(size_t i = 0; i < COUNT_OF(states_to_unplug); i++) {
+        for(uint32_t back = 100; back < 2500; back += 100) {
+            UHFWorker* worker = worker_for_unplugging(states_to_unplug[i], back);
+            module_gone_at = furi_get_tick() + 50;
+            sim_watch = unplug_module;
+            sim_run(worker, states_to_unplug[i], back);
+            sim_watch = NULL;
+            CHECK(sim_run_time() < back + 1500);
+            if(getenv("VERBOSE") && sim_run_time() > back + 1000)
+                printf("  state %d: %u ms\n", states_to_unplug[i], sim_run_time() - back);
+            sim_worker_free(worker);
+        }
+    }
+}
+
+// Plugged in again it goes on as before, whether it lost its power or just a wire
+static void test_plugged_in_again(void) {
+    for(size_t i = 0; i < 300; i++) {
+        const bool lost_power = i % 2;
+        const bool fast = i % 3 == 0;
+        UHFWorker* worker = worker_for_unplugging(UHFWorkerStateDetectSingle, i);
+        sim.tags[0].min_power = 15; // so that it tries other levels
+        sim.tags[0].max_power = 20;
+        sim.tags[0].garbled = 50;
+        worker->settings.fast_baud = fast;
+        CHECK(sim_run(worker, UHFWorkerStateVerify, 10000) == UHFWorkerEventSuccess);
+        module_gone_at = furi_get_tick() + 5 * i;
+        sim_watch = unplug_module;
+        UHFWorkerEvent event = sim_run(worker, UHFWorkerStateDetectSingle, 60000);
+        sim_watch = NULL;
+        sim.missing = false;
+        if(lost_power) {
+            sim.baudrate = 115200;
+            sim.power = 26;
+            sim.query_q = 4;
+            sim.hopping = true;
+            sim.by_flag = sim.only_flagged = false;
+        }
+        CHECK(event == UHFWorkerEventNoModule || event == UHFWorkerEventSuccess);
+        CHECK(sim_run(worker, UHFWorkerStateDetectSingle, 60000) == UHFWorkerEventSuccess);
+        CHECK(worker->ready);
+        CHECK(worker->module->uart->baudrate == (fast ? 384000U : 115200U));
+        CHECK(HAS_EPC(worker->uhf_tag_wrapper->uhf_tag, EPC_A));
+        check_module_restored(worker, 26);
+        sim_worker_free(worker);
+    }
+}
+
+// What a multi-read got can still be looked at
+static void test_unplugged_list(void) {
+    UHFWorker* worker = worker_for_unplugging(UHFWorkerStateDetectMultiple, 1);
+    module_gone_at = furi_get_tick() + 5000;
+    sim_watch = unplug_module;
+    CHECK(sim_run(worker, UHFWorkerStateDetectMultiple, 60000) == UHFWorkerEventNoModule);
+    sim_watch = NULL;
+    CHECK(uhf_tag_list_get_count(worker->tag_list) == 1);
+    UHFTagListEntry entry;
+    CHECK(uhf_tag_list_get(worker->tag_list, 0, &entry));
+    uhf_worker_set_target(worker, &entry.epc, true);
+    CHECK(sim_run(worker, UHFWorkerStateReadSelected, 60000) == UHFWorkerEventSuccess);
+    CHECK(sim_run_time() < 100);
+    CHECK(HAS_TID(worker->uhf_tag_wrapper->uhf_tag, TID_A));
+    // Retry there reads the tag itself, which does take one
+    CHECK(sim_run(worker, UHFWorkerStateReadSelected, 60000) == UHFWorkerEventNoModule);
+    sim_worker_free(worker);
+}
+
+// A module that isn't gone, but slow or on a bad line, isn't given up
+static void test_not_unplugged(void) {
+    for(size_t i = 0; i < 100; i++) {
+        UHFWorker* worker = worker_for_unplugging(UHFWorkerStateDetectSingle, i);
+        sim.lost = 50;
+        sim.damaged = 20;
+        CHECK(sim_run(worker, UHFWorkerStateDetectSingle, 300000) == UHFWorkerEventSuccess);
+        sim_worker_free(worker);
+    }
+}
+
 int main(void) {
     const struct {
         const char* name;
@@ -2758,6 +2927,11 @@ int main(void) {
         TEST(stray_errors),
         TEST(stray_inventory),
         TEST(unreadable_neighbors),
+        TEST(unplugged),
+        TEST(unplugged_back),
+        TEST(plugged_in_again),
+        TEST(unplugged_list),
+        TEST(not_unplugged),
         TEST(file_save_and_load),
         TEST(file_update),
         TEST(file_save_list),

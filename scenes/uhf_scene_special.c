@@ -10,6 +10,7 @@ static void uhf_scene_special_worker_callback(UHFWorkerEvent event, void* ctx) {
             uhf_app->view_dispatcher,
             event == UHFWorkerEventSuccess  ? UHFCustomEventWorkerExit :
             event == UHFWorkerEventManyTags ? UHFCustomEventWorkerManyTags :
+            event == UHFWorkerEventNoModule ? UHFCustomEventWorkerNoModule :
                                               UHFCustomEventWorkerFail);
     }
 }
@@ -63,7 +64,7 @@ bool uhf_scene_special_on_event(void* ctx, SceneManagerEvent event) {
     if(event.event == GuiButtonTypeLeft) {
         uhf_worker_stop(uhf_app->worker);
         uhf_scene_special_start(uhf_app);
-    } else if(uhf_scene_special_is_led(uhf_app)) {
+    } else if(uhf_scene_special_is_led(uhf_app) && event.event != UHFCustomEventWorkerNoModule) {
         // sent whenever the tag starts or stops answering
         bool flashing = event.event == UHFCustomEventWorkerExit;
         uhf_scene_special_show(
@@ -88,7 +89,9 @@ bool uhf_scene_special_on_event(void* ctx, SceneManagerEvent event) {
             uhf_scene_special_show(
                 uhf_app,
                 many ? &I_WarningDolphinFlip_45x42 : &I_DolphinCry_49x54,
-                many ? "Several Tags" : "No Reading");
+                many                                        ? "Several Tags" :
+                event.event == UHFCustomEventWorkerNoModule ? "No Module" :
+                                                              "No Reading");
             notification_message(uhf_app->notifications, &sequence_error);
         }
         widget_add_button_element(

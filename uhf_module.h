@@ -57,6 +57,8 @@ typedef struct {
     uint8_t unanswered; // a read or lock command (its code) whose answer may still come
     bool freq_hopping; // the user's choice
     uint8_t channel; // see m100_set_channel
+    uint8_t unheard; // commands since the module last answered one
+    uint32_t unheard_since; // when the first of those was sent
     UHFUart* uart;
 } M100Module;
 
@@ -67,6 +69,11 @@ M100Module* m100_module_alloc();
 void m100_module_free(M100Module* module);
 uint16_t crc16_genibus(const uint8_t* data, size_t length);
 uint8_t checksum(const uint8_t* data, size_t length);
+
+/** Whether the module has been silent for so long that it must be disconnected. */
+bool m100_is_lost(const M100Module* module);
+/** Forget how long it has been silent. */
+void m100_expect_answer(M100Module* module);
 
 // module info
 char* m100_get_hardware_version(M100Module* module);

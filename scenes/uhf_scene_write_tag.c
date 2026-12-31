@@ -11,6 +11,8 @@ void uhf_write_tag_worker_callback(UHFWorkerEvent event, void* ctx) {
         view_dispatcher_send_custom_event(uhf_app->view_dispatcher, UHFCustomEventWorkerManyTags);
     } else if(event == UHFWorkerEventLocked) {
         view_dispatcher_send_custom_event(uhf_app->view_dispatcher, UHFCustomEventWorkerLocked);
+    } else if(event == UHFWorkerEventNoModule) {
+        view_dispatcher_send_custom_event(uhf_app->view_dispatcher, UHFCustomEventWorkerNoModule);
     }
 }
 
@@ -88,9 +90,15 @@ bool uhf_scene_write_tag_on_event(void* ctx, SceneManagerEvent event) {
         scene_manager_next_scene(uhf_app->scene_manager, UHFSceneEditBytes);
         return true;
     case UHFCustomEventWorkerManyTags:
+    case UHFCustomEventWorkerNoModule:
         uhf_blink_stop(uhf_app);
         notification_message(uhf_app->notifications, &sequence_error);
-        if(!uhf_ask_retry_many(uhf_app)) {
+        if(!(event.event == UHFCustomEventWorkerManyTags ?
+                 uhf_ask_retry_many(uhf_app) :
+                 uhf_ask_retry_module(
+                     uhf_app,
+                     uhf_app->worker->changes_tag ? "Check wiring.\nTag may be\npartly written" :
+                                                    NULL))) {
             return scene_manager_previous_scene(uhf_app->scene_manager);
         }
         uhf_worker_stop(uhf_app->worker);

@@ -114,14 +114,19 @@ static const uint8_t uhf_worker_power_steps[] = {0, 2, 8, 4};
 // TID first: it identifies the chip and is usually unique
 static const BankType uhf_worker_banks[UHF_TAG_LIST_BANKS] = {TIDBank, UserBank, RFUBank};
 
+// Also once the module is lost, for nothing would get done any more
 static bool uhf_worker_stopping(UHFWorker* uhf_worker) {
-    return uhf_worker->state == UHFWorkerStateStop;
+    return uhf_worker->state == UHFWorkerStateStop ||
+           (uhf_worker->ready && m100_is_lost(uhf_worker->module));
 }
 
 // Wait for the module to answer; hw_version is its first reply.
 static char* wait_for_module(UHFWorker* uhf_worker) {
     M100Module* module = uhf_worker->module;
-    const uint32_t baudrate = module->uart->baudrate;
+    // one that lost its power is back at the default
+    const uint32_t baudrate = module->uart->baudrate == UHF_FAST_BAUDRATE ?
+                                  UHF_UART_DEFAULT_BAUDRATE :
+                                  module->uart->baudrate;
     uint32_t start = furi_get_tick();
     for(size_t i = 1; furi_get_tick() - start < furi_ms_to_ticks(UHF_WORKER_VERIFY_TIMEOUT_MS);
         i++) {
@@ -162,6 +167,7 @@ static void apply_settings(UHFWorker* uhf_worker) {
 UHFWorkerEvent verify_module_connected(UHFWorker* uhf_worker) {
     M100Module* module = uhf_worker->module;
     const UHFSettings* settings = &uhf_worker->settings;
+    uhf_worker->ready = false;
     char* hw_version = wait_for_module(uhf_worker);
     char* sw_version = NULL;
     char* manufacturer = NULL;
@@ -183,10 +189,16 @@ UHFWorkerEvent verify_module_connected(UHFWorker* uhf_worker) {
     apply_settings(uhf_worker);
     // left over if the app was cut off in the middle of a read
     m100_set_query_q(module, M100_QUERY_Q_INVENTORY);
-    // the worker goes back to this power whenever it is done
-    uhf_worker->power = module->transmitting_power ? module->transmitting_power :
-                        settings->power            ? settings->power :
-                                                     DEFAULT_TRANSMITTING_POWER;
+    // the worker goes back to this power whenever it is done. A module that was lost may tell
+    // the one that was tried on a tag.
+    if(!uhf_worker->was_lost) {
+        uhf_worker->power = module->transmitting_power ? module->transmitting_power :
+                            settings->power            ? settings->power :
+                                                         DEFAULT_TRANSMITTING_POWER;
+    }
+    uhf_worker->was_lost = false;
+    uhf_worker->ready = true;
+    m100_expect_answer(module);
     return UHFWorkerEventSuccess;
 }
 
@@ -821,6 +833,7 @@ static void write_bank(
     for(size_t start = 0; start < size;) {
         if(uhf_worker_stopping(uhf_worker)) return;
         set_write_link(uhf_worker);
+        uhf_worker->changes_tag = true;
         M100ResponseType status = m100_write_label_data_storage(
             uhf_worker->module, uhf_tag_from, uhf_tag_des, bank, start / 2, word_limit);
         // Our password is suddenly wrong: a try before may have changed it
@@ -1214,6 +1227,7 @@ static UHFWorkerEvent kill_tag(UHFWorker* uhf_worker) {
     M100Module* module = uhf_worker->module;
     for(size_t i = 0; i < UHF_WORKER_KILL_TRIES && !uhf_worker_stopping(uhf_worker); i++) {
         set_write_link(uhf_worker);
+        uhf_worker->changes_tag = true;
         M100ResponseType status = m100_kill(module, uhf_tag, uhf_worker->kill_pwd);
         if(status == M100SuccessResponse) return UHFWorkerEventSuccess;
         if(tag_refused(status)) return UHFWorkerEventFail;
@@ -1713,11 +1727,43 @@ static UHFWorkerEvent read_temperature(UHFWorker* uhf_worker) {
     return UHFWorkerEventSuccess;
 }
 
+// Whether the tag to show was read in full by a multi-read, so that it takes no module
+static bool is_target_read(UHFWorker* uhf_worker) {
+    if(uhf_worker->state != UHFWorkerStateReadSelected || !uhf_worker->target_from_list) {
+        return false;
+    }
+    UHFTag* uhf_tag = uhf_tag_alloc();
+    const bool read =
+        uhf_tag_list_find_read_tag(uhf_worker->tag_list, &uhf_worker->target, uhf_tag);
+    uhf_tag_free(uhf_tag);
+    return read;
+}
+
+// After a failure: whether that is because the module is gone
+static bool is_module_gone(UHFWorker* uhf_worker) {
+    M100Module* module = uhf_worker->module;
+    while(uhf_worker->ready && module->unheard && !uhf_worker_stopping(uhf_worker)) {
+        m100_get_transmitting_power(module);
+    }
+    return uhf_worker->ready && m100_is_lost(module);
+}
+
 int32_t uhf_worker_task(void* ctx) {
     UHFWorker* uhf_worker = ctx;
     UHFWorkerEvent event;
-    // left over if the module missed the command at the end of the last run
-    if(uhf_worker->state != UHFWorkerStateVerify) end_access(uhf_worker);
+    uhf_worker->changes_tag = false;
+    m100_expect_answer(uhf_worker->module);
+    if(uhf_worker->state != UHFWorkerStateVerify && !is_target_read(uhf_worker)) {
+        // it may be connected by now
+        if(!uhf_worker->ready && verify_module_connected(uhf_worker) != UHFWorkerEventSuccess) {
+            uhf_worker->callback(
+                uhf_worker_stopping(uhf_worker) ? UHFWorkerEventAborted : UHFWorkerEventNoModule,
+                uhf_worker->ctx);
+            return 0;
+        }
+        // left over if the module missed the command at the end of the last run
+        end_access(uhf_worker);
+    }
     // Two tags can have the same EPC. There the PC may tell them apart.
     uhf_worker->module->match_pc = uhf_worker->state == UHFWorkerStateDetectMultiple;
     switch(uhf_worker->state) {
@@ -1757,7 +1803,13 @@ int32_t uhf_worker_task(void* ctx) {
     default:
         return 0;
     }
-    end_access(uhf_worker);
+    if(event != UHFWorkerEventSuccess && is_module_gone(uhf_worker)) {
+        uhf_worker->ready = false;
+        uhf_worker->was_lost = true;
+        if(uhf_worker->state != UHFWorkerStateStop) event = UHFWorkerEventNoModule;
+    } else if(uhf_worker->ready) {
+        end_access(uhf_worker);
+    }
     uhf_worker->callback(event, uhf_worker->ctx);
     return 0;
 }

@@ -676,6 +676,7 @@ UHFWorker* sim_worker(void) {
     UHFWorker* worker = uhf_worker_alloc();
     worker->uhf_tag_wrapper = uhf_tag_wrapper_alloc();
     worker->settings.read_banks = true;
+    worker->ready = true; // it was found when the app started
     return worker;
 }
 

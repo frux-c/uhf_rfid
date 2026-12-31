@@ -7,6 +7,9 @@
 #define M100_REPLY_TIMEOUT_MS      120U
 #define M100_SLOW_REPLY_TIMEOUT_MS 300U // for tags that save something, and slow baud rates
 #define M100_REPLY_TRIES           8U // together longer than the module stops for
+// With this many commands unanswered for so long, it isn't there any more
+#define M100_LOST_COMMANDS         6U
+#define M100_LOST_MS               2000U
 #define M100_HEADER_SIZE           5U
 #define M100_FRAME_OVERHEAD        (M100_HEADER_SIZE + 2U)
 // header + access pwd/bank/addr/word count + crc/pc + bank data + checksum/end
@@ -79,6 +82,20 @@ static uint32_t m100_reply_timeout(const M100Module* module, uint8_t command) {
                M100_REPLY_TIMEOUT_MS;
 }
 
+static void m100_count_unheard(M100Module* module, uint32_t sent_at) {
+    if(!module->unheard) module->unheard_since = sent_at;
+    if(module->unheard < M100_LOST_COMMANDS) module->unheard++;
+}
+
+void m100_expect_answer(M100Module* module) {
+    module->unheard = 0;
+}
+
+bool m100_is_lost(const M100Module* module) {
+    return module->unheard >= M100_LOST_COMMANDS &&
+           furi_get_tick() - module->unheard_since >= furi_ms_to_ticks(M100_LOST_MS);
+}
+
 static M100ResponseType
     setup_and_send_rx(M100Module* module, const uint8_t* cmd, size_t cmd_length) {
     UHFUart* uart = module->uart;
@@ -104,8 +121,10 @@ static M100ResponseType
         M100ResponseType rp_type = m100_receive_frame(uart, start_tick, timeout);
         if(rp_type != M100SuccessResponse) {
             if(answer_is_vague) module->unanswered = cmd[2];
+            m100_count_unheard(module, start_tick);
             return rp_type;
         }
+        m100_expect_answer(module);
         uint8_t* data = uart->buffer->data;
         size_t length = uart->buffer->size;
         if(data[1] != M100_TYPE_RESPONSE && data[1] != M100_TYPE_NOTIFICATION) continue;
@@ -577,6 +596,7 @@ M100ResponseType
     m100_multi_poll_next(M100Module* module, UHFEpc* epc, int8_t* rssi, uint32_t timeout_ms) {
     M100ResponseType rp_type = m100_receive_frame(module->uart, furi_get_tick(), timeout_ms);
     if(rp_type != M100SuccessResponse) return rp_type;
+    m100_expect_answer(module);
     Buffer* buffer = module->uart->buffer;
     if(buffer->data[2] == M100_CMD_ERROR) return M100NoTagResponse;
     if(buffer->data[1] != M100_TYPE_NOTIFICATION || buffer->data[2] != CMD_SINGLE_POLLING.cmd[2]) {
@@ -595,8 +615,12 @@ bool m100_multi_poll_stop(M100Module* module) {
         // tag notifications already in flight arrive before the stop reply
         for(;;) {
             M100ResponseType rp_type = m100_receive_frame(uart, start_tick, M100_REPLY_TIMEOUT_MS);
-            if(rp_type == M100EmptyResponse) break;
+            if(rp_type == M100EmptyResponse) {
+                m100_count_unheard(module, start_tick);
+                break;
+            }
             if(rp_type != M100SuccessResponse) continue;
+            m100_expect_answer(module);
             uint8_t* data = uart->buffer->data;
             if(data[1] == M100_TYPE_RESPONSE && data[2] == CMD_STOP_MULTIPLE_POLLING.cmd[2]) {
                 stopped = true;

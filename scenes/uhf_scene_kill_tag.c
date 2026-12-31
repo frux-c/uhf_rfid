@@ -11,6 +11,7 @@ static void uhf_scene_kill_tag_worker_callback(UHFWorkerEvent event, void* ctx) 
         event == UHFWorkerEventSuccess  ? UHFCustomEventWorkerExit :
         event == UHFWorkerEventManyTags ? UHFCustomEventWorkerManyTags :
         event == UHFWorkerEventNoAnswer ? UHFCustomEventWorkerNoAnswer :
+        event == UHFWorkerEventNoModule ? UHFCustomEventWorkerNoModule :
                                           UHFCustomEventWorkerFail);
 }
 
@@ -63,7 +64,8 @@ bool uhf_scene_kill_tag_on_event(void* ctx, SceneManagerEvent event) {
     bool killed = event.event == UHFCustomEventWorkerExit;
     if(!killed && event.event != UHFCustomEventWorkerFail &&
        event.event != UHFCustomEventWorkerManyTags &&
-       event.event != UHFCustomEventWorkerNoAnswer) {
+       event.event != UHFCustomEventWorkerNoAnswer &&
+       event.event != UHFCustomEventWorkerNoModule) {
         return false;
     }
     notification_message(uhf_app->notifications, killed ? &sequence_success : &sequence_error);
@@ -74,6 +76,11 @@ bool uhf_scene_kill_tag_on_event(void* ctx, SceneManagerEvent event) {
     if(event.event == UHFCustomEventWorkerNoAnswer) {
         uhf_show_message(
             uhf_app, &I_DolphinCry_49x54, "No Answer", "It is dead or\nout of range", NULL);
+    } else if(event.event == UHFCustomEventWorkerNoModule && uhf_app->worker->changes_tag) {
+        uhf_show_message(
+            uhf_app, &I_DolphinCry_49x54, "No Module", "Check wiring.\nTag may be\ndead", NULL);
+    } else if(event.event == UHFCustomEventWorkerNoModule) {
+        uhf_show_worker_error(uhf_app, event.event);
     } else if(event.event == UHFCustomEventWorkerManyTags) {
         uhf_show_message(
             uhf_app, &I_WarningDolphinFlip_45x42, "Several Tags", "Move the\nothers away", NULL);

@@ -1,9 +1,8 @@
 #include "../uhf_app_i.h"
 
 void uhf_scene_module_info_callback_event(UHFWorkerEvent event, void* ctx) {
+    UNUSED(event);
     UHFApp* uhf_app = ctx;
-    if(event == UHFWorkerEventSuccess) uhf_app->device_verified = true;
-
     view_dispatcher_send_custom_event(uhf_app->view_dispatcher, UHFCustomEventVerifyDone);
 }
 
@@ -42,7 +41,6 @@ static void uhf_scene_module_info_show_detecting(UHFApp* uhf_app) {
 }
 
 static void uhf_scene_module_info_start_verify(UHFApp* uhf_app) {
-    uhf_app->device_verified = false;
     uhf_scene_module_info_show_detecting(uhf_app);
     uhf_worker_start(
         uhf_app->worker, UHFWorkerStateVerify, uhf_scene_module_info_callback_event, uhf_app);
@@ -103,7 +101,7 @@ static void uhf_scene_module_info_show_missing(UHFApp* uhf_app) {
 
 void uhf_scene_module_info_on_enter(void* ctx) {
     UHFApp* uhf_app = ctx;
-    if(uhf_app->device_verified) {
+    if(uhf_app->worker->ready) {
         uhf_scene_module_info_show_found(uhf_app);
     } else {
         uhf_scene_module_info_start_verify(uhf_app);
@@ -136,7 +134,7 @@ bool uhf_scene_module_info_on_event(void* ctx, SceneManagerEvent event) {
         return true;
     }
     if(event.event != UHFCustomEventVerifyDone) return false;
-    if(!uhf_app->device_verified) {
+    if(!uhf_app->worker->ready) {
         uhf_scene_module_info_show_missing(uhf_app);
     } else if(uhf_scene_module_info_is_start(uhf_app)) {
         uhf_scene_module_info_show_name(uhf_app);

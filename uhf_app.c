@@ -110,7 +110,7 @@ static void uhf_status_draw_callback(Canvas* canvas, void* _model) {
 bool uhf_get_module_name(UHFApp* uhf_app, char* name, size_t size) {
     // like "M100 26dBm V1.0"; all of it is in Settings, Module Info
     const char* version = uhf_app->worker->module->info->hw_version;
-    if(!uhf_app->device_verified || !version) return false;
+    if(!uhf_app->worker->ready || !version) return false;
     strlcpy(name, version, size);
     name[strcspn(name, " ")] = '\0';
     return true;
@@ -416,6 +416,7 @@ void uhf_worker_event_callback(UHFWorkerEvent event, void* ctx) {
         event == UHFWorkerEventNoPassword ? UHFCustomEventWorkerNoPassword :
         event == UHFWorkerEventSamePc     ? UHFCustomEventWorkerSamePc :
         event == UHFWorkerEventWrongTag   ? UHFCustomEventWorkerWrongTag :
+        event == UHFWorkerEventNoModule   ? UHFCustomEventWorkerNoModule :
                                             UHFCustomEventWorkerFail);
 }
 
@@ -428,6 +429,8 @@ bool uhf_show_worker_error(UHFApp* uhf_app, uint32_t event) {
             uhf_app, &I_DolphinCry_49x54, "No Answer", "Move closer,\nread it again", NULL);
     } else if(event == UHFCustomEventWorkerWrongTag) {
         uhf_show_message(uhf_app, &I_DolphinMad_66x47, "Wrong Tag", "Nothing\nchanged", NULL);
+    } else if(event == UHFCustomEventWorkerNoModule) {
+        uhf_show_message(uhf_app, &I_DolphinCry_49x54, "No Module", "Check wiring\nand 5V", NULL);
     } else {
         return false;
     }
@@ -441,6 +444,11 @@ bool uhf_ask_retry(UHFApp* uhf_app, const Icon* icon, const char* header, const 
 bool uhf_ask_retry_many(UHFApp* uhf_app) {
     return uhf_ask_retry(
         uhf_app, &I_WarningDolphinFlip_45x42, "Several Tags", "Move the\nothers away");
+}
+
+bool uhf_ask_retry_module(UHFApp* uhf_app, const char* text) {
+    return uhf_ask_retry(
+        uhf_app, &I_DolphinCry_49x54, "No Module", text ? text : "Check wiring\nand 5V");
 }
 
 void uhf_warn_not_put_back(UHFApp* uhf_app) {

@@ -51,12 +51,16 @@ bool uhf_scene_check_writable_on_event(void* ctx, SceneManagerEvent event) {
         return true;
     }
     notification_message(uhf_app->notifications, &sequence_error);
-    if(event.event == UHFCustomEventWorkerManyTags && uhf_ask_retry_many(uhf_app)) {
+    // if a word of the tag is still changed, that is told on leaving
+    const bool lost = event.event == UHFCustomEventWorkerNoModule &&
+                      !uhf_app->worker->not_put_back;
+    const bool many = event.event == UHFCustomEventWorkerManyTags;
+    if((many && uhf_ask_retry_many(uhf_app)) || (lost && uhf_ask_retry_module(uhf_app, NULL))) {
         uhf_worker_stop(uhf_app->worker);
         uhf_scene_check_writable_start(uhf_app);
         return true;
     }
-    if(event.event != UHFCustomEventWorkerManyTags) uhf_show_worker_error(uhf_app, event.event);
+    if(!many && !lost) uhf_show_worker_error(uhf_app, event.event);
     return scene_manager_previous_scene(uhf_app->scene_manager);
 }
 

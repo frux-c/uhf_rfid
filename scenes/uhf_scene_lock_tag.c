@@ -108,6 +108,14 @@ bool uhf_scene_lock_tag_on_event(void* ctx, SceneManagerEvent event) {
         uhf_worker_stop(uhf_app->worker);
         uhf_scene_lock_tag_start(uhf_app);
         return true;
+    case UHFCustomEventWorkerNoModule:
+        // what it tried is told on leaving
+        uhf_blink_stop(uhf_app);
+        notification_message(uhf_app->notifications, &sequence_error);
+        if(!uhf_ask_retry_module(uhf_app, NULL)) break;
+        uhf_worker_stop(uhf_app->worker);
+        uhf_scene_lock_tag_start(uhf_app);
+        return true;
     case UHFCustomEventWorkerFail:
     case UHFCustomEventWorkerNoAnswer:
     case UHFCustomEventWorkerNoPassword:

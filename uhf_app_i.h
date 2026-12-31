@@ -54,6 +54,7 @@ enum UHFCustomEvent {
     UHFCustomEventWorkerNoPassword,
     UHFCustomEventWorkerSamePc,
     UHFCustomEventWorkerWrongTag,
+    UHFCustomEventWorkerNoModule,
     UHFCustomEventTextInputDone,
     UHFCustomEventTagListChanged,
     UHFCustomEventTagListSave,
@@ -143,7 +144,6 @@ struct UHFApp {
     UHFEditor editor;
     bool tag_unsaved; // the current tag was made or edited here, and is neither saved nor written
     // view setting
-    bool device_verified;
     bool view_device_info;
 };
 
@@ -237,6 +237,9 @@ bool uhf_ask_retry(UHFApp* uhf, const Icon* icon, const char* header, const char
 
 /** That, for several tags. */
 bool uhf_ask_retry_many(UHFApp* uhf);
+
+/** That, for a module that isn't connected any more. text is NULL for the usual advice. */
+bool uhf_ask_retry_module(UHFApp* uhf, const char* text);
 
 /** Tell the user if the worker had to leave a tag with a word that isn't the original one. */
 void uhf_warn_not_put_back(UHFApp* uhf);

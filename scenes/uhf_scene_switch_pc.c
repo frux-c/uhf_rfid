@@ -62,7 +62,9 @@ bool uhf_scene_switch_pc_on_event(void* ctx, SceneManagerEvent event) {
     UHFApp* uhf_app = ctx;
     if(event.type != SceneManagerEventTypeCustom) return false;
     uhf_blink_stop(uhf_app);
-    uhf_app->worker->maybe_switched = false; // the user hears about it now
+    if(event.event != UHFCustomEventWorkerNoModule) {
+        uhf_app->worker->maybe_switched = false; // the user hears about it now
+    }
     const bool done = event.event == UHFCustomEventWorkerExit;
     notification_message(uhf_app->notifications, done ? &sequence_success : &sequence_error);
     if(done) {
