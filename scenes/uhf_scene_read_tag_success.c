@@ -60,9 +60,40 @@ void uhf_scene_read_tag_success_on_enter(void* ctx) {
     furi_string_free(temp_str);
 }
 
+// Ask before losing what was edited, like the NFC app does. Returns whether to go on.
+static bool uhf_scene_read_tag_success_confirm(UHFApp* uhf_app, bool retry) {
+    if(!uhf_app->tag_unsaved) return true;
+    const bool from_list =
+        scene_manager_has_previous_scene(uhf_app->scene_manager, UHFSceneReadMultiple);
+    DialogMessage* message = dialog_message_alloc();
+    dialog_message_set_header(
+        message,
+        retry     ? "Retry Reading?" :
+        from_list ? "Exit to Tag List?" :
+                    "Exit to UHF Menu?",
+        64,
+        0,
+        AlignCenter,
+        AlignTop);
+    dialog_message_set_text(
+        message, "All unsaved data will be lost", 64, 12, AlignCenter, AlignTop);
+    dialog_message_set_buttons(message, retry ? "Retry" : "Exit", NULL, "Stay");
+    const bool confirmed = dialog_message_show(uhf_app->uhf_device->dialogs, message) ==
+                           DialogMessageButtonLeft;
+    dialog_message_free(message);
+    if(confirmed) uhf_app->tag_unsaved = false;
+    return confirmed;
+}
+
 bool uhf_scene_read_tag_success_on_event(void* ctx, SceneManagerEvent event) {
     UHFApp* uhf_app = ctx;
     bool consumed = false;
+    const bool retry = event.type == SceneManagerEventTypeCustom &&
+                       event.event == GuiButtonTypeLeft;
+    if((retry || event.type == SceneManagerEventTypeBack) &&
+       !uhf_scene_read_tag_success_confirm(uhf_app, retry)) {
+        return true;
+    }
     if(event.type == SceneManagerEventTypeBack) {
         // back to the multi-read list if the tag was picked from one
         consumed = scene_manager_search_and_switch_to_previous_scene(

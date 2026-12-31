@@ -43,6 +43,7 @@ bool uhf_scene_read_tag_on_event(void* ctx, SceneManagerEvent event) {
     if(event.type == SceneManagerEventTypeCustom && event.event == UHFCustomEventWorkerExit) {
         // Notify here, not in the success scene, so returning to it stays quiet
         dolphin_deed(DolphinDeedNfcReadSuccess);
+        uhf_app->tag_unsaved = false;
         if(scene_manager_get_scene_state(uhf_app->scene_manager, UHFSceneReadTag) ==
            UHFReadModeUnlock) {
             // from now on, Retry reads what it did before
@@ -54,8 +55,7 @@ bool uhf_scene_read_tag_on_event(void* ctx, SceneManagerEvent event) {
                     UHFReadModeSingle);
             if(uhf_app->worker->tag_locked) {
                 notification_message(uhf_app->notifications, &sequence_error);
-                bool again = uhf_show_message(
-                    uhf_app, &I_DolphinMad_66x47, "Wrong\nPassword", NULL, "Retry");
+                bool again = uhf_ask_retry(uhf_app, &I_DolphinMad_66x47, "Wrong\nPassword", NULL);
                 scene_manager_next_scene(uhf_app->scene_manager, UHFSceneReadTagSuccess);
                 if(again) {
                     // as if Unlock was pressed there

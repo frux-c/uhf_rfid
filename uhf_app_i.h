@@ -3,6 +3,7 @@
 #include <furi.h>
 #include <gui/gui.h>
 #include <gui/view_dispatcher.h>
+#include <gui/view_stack.h>
 #include <gui/scene_manager.h>
 #include <notification/notification_messages.h>
 
@@ -60,6 +61,12 @@ enum UHFCustomEvent {
     UHFCustomEventNumberInputDone,
     UHFCustomEventEditRowsChanged,
 };
+
+// Scene state of UHFSceneModuleInfo: where it was opened
+typedef enum {
+    UHFModuleInfoStart, // checks for the module, and goes on if there is one
+    UHFModuleInfoSettings,
+} UHFModuleInfoState;
 
 // Scene state of UHFSceneReadTag: what the read scene reads
 typedef enum {
@@ -123,6 +130,8 @@ struct UHFApp {
     FuriString* text_box_store;
     // Common Views
     Submenu* submenu;
+    View* status_view; // over the submenu's top right corner
+    ViewStack* menu_stack; // these two
     Popup* popup;
     Loading* loading;
     TextInput* text_input;
@@ -132,7 +141,7 @@ struct UHFApp {
     ByteInput* byte_input;
     NumberInput* number_input;
     UHFEditor editor;
-    bool new_tag_unsaved; // a tag that was made here is neither saved nor written yet
+    bool tag_unsaved; // the current tag was made or edited here, and is neither saved nor written
     // view setting
     bool device_verified;
     bool view_device_info;
@@ -159,6 +168,19 @@ void uhf_text_store_clear(UHFApp* uhf);
 void uhf_blink_start(UHFApp* uhf);
 
 void uhf_blink_stop(UHFApp* uhf);
+
+// Items of the tag menu
+enum {
+    UHFTagMenuSave,
+    UHFTagMenuInfo,
+    UHFTagMenuWrite,
+    UHFTagMenuCheckWritable,
+    UHFTagMenuLock,
+    UHFTagMenuKill,
+};
+
+/** Show whether the module is ready in the corner of the menu, or stop that. */
+void uhf_show_module_status(UHFApp* uhf, bool show);
 
 // Menu items that read and saved tags have in common; the menus' own ones start at 0
 enum {
@@ -190,8 +212,9 @@ bool uhf_show_message(
     const char* text,
     const char* action);
 
-/** The same with another label than Back on the left button, for where it goes on. */
-bool uhf_show_step(
+/** The same with another label than Back on the left button, for where it goes on. Returns which
+ *  button was pressed. */
+DialogMessageButton uhf_show_step(
     UHFApp* uhf,
     const Icon* icon,
     const char* header,
@@ -204,6 +227,13 @@ bool uhf_show_step(
 void uhf_worker_event_callback(UHFWorkerEvent event, void* ctx);
 /** Show the message for one of those that isn't special to a scene. Returns whether it is. */
 bool uhf_show_worker_error(UHFApp* uhf, uint32_t event);
+
+/** Show what went wrong, with Retry as the only button, like the other apps do. Returns whether it
+ *  was pressed. */
+bool uhf_ask_retry(UHFApp* uhf, const Icon* icon, const char* header, const char* text);
+
+/** That, for several tags. */
+bool uhf_ask_retry_many(UHFApp* uhf);
 
 /** Tell the user if the worker had to leave a tag with a word that isn't the original one. */
 void uhf_warn_not_put_back(UHFApp* uhf);

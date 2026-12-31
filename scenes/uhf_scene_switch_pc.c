@@ -18,15 +18,16 @@ void uhf_open_switch_pc(UHFApp* uhf_app) {
         worker->written_pc,
         uhf_scene_switch_pc_get_new(uhf_app));
     // no icon, for the reason to fit
-    if(uhf_show_step(
-           uhf_app,
-           NULL,
-           header,
-           worker->wanted_umi ?
-               "Readers that check the PC\nwon't accept it. A fix may\nchange the 1st User word." :
-               "Readers that check the PC\nwon't accept it. A fix may\nerase the 1st User word.",
-           "Skip",
-           "Fix")) {
+    DialogMessageButton button = uhf_show_step(
+        uhf_app,
+        NULL,
+        header,
+        worker->wanted_umi ?
+            "Readers that check the PC\nwon't accept it. A fix may\nchange the 1st User word." :
+            "Readers that check the PC\nwon't accept it. A fix may\nerase the 1st User word.",
+        "Skip",
+        "Fix");
+    if(button == DialogMessageButtonRight) {
         scene_manager_next_scene(uhf_app->scene_manager, UHFSceneSwitchPc);
     }
 }

@@ -1,14 +1,5 @@
 #include "../uhf_app_i.h"
 
-enum SubmenuIndex {
-    SubmenuIndexSave,
-    SubmenuIndexInfo,
-    SubmenuIndexWrite,
-    SubmenuIndexCheckWritable,
-    SubmenuIndexLock,
-    SubmenuIndexKill,
-};
-
 void uhf_scene_tag_menu_submenu_callback(void* ctx, uint32_t index) {
     UHFApp* uhf_app = ctx;
     view_dispatcher_send_custom_event(uhf_app->view_dispatcher, index);
@@ -20,11 +11,11 @@ void uhf_scene_tag_menu_on_enter(void* ctx) {
     Submenu* submenu = uhf_app->submenu;
 
     submenu_add_item(
-        submenu, "Save", SubmenuIndexSave, uhf_scene_tag_menu_submenu_callback, uhf_app);
+        submenu, "Save", UHFTagMenuSave, uhf_scene_tag_menu_submenu_callback, uhf_app);
     submenu_add_item(
-        submenu, "Info", SubmenuIndexInfo, uhf_scene_tag_menu_submenu_callback, uhf_app);
+        submenu, "Info", UHFTagMenuInfo, uhf_scene_tag_menu_submenu_callback, uhf_app);
     submenu_add_item(
-        submenu, "Write to Tag", SubmenuIndexWrite, uhf_scene_tag_menu_submenu_callback, uhf_app);
+        submenu, "Write to Tag", UHFTagMenuWrite, uhf_scene_tag_menu_submenu_callback, uhf_app);
 
     uhf_add_tag_menu_items(uhf_app, uhf_scene_tag_menu_submenu_callback);
     // there is no such tag to change if it was made up here
@@ -32,13 +23,13 @@ void uhf_scene_tag_menu_on_enter(void* ctx) {
         submenu_add_item(
             submenu,
             "Check What's Writable",
-            SubmenuIndexCheckWritable,
+            UHFTagMenuCheckWritable,
             uhf_scene_tag_menu_submenu_callback,
             uhf_app);
         submenu_add_item(
-            submenu, "Lock Tag", SubmenuIndexLock, uhf_scene_tag_menu_submenu_callback, uhf_app);
+            submenu, "Lock Tag", UHFTagMenuLock, uhf_scene_tag_menu_submenu_callback, uhf_app);
         submenu_add_item(
-            submenu, "Kill Tag", SubmenuIndexKill, uhf_scene_tag_menu_submenu_callback, uhf_app);
+            submenu, "Kill Tag", UHFTagMenuKill, uhf_scene_tag_menu_submenu_callback, uhf_app);
     }
 
     submenu_set_selected_item(
@@ -54,18 +45,18 @@ bool uhf_scene_tag_menu_on_event(void* ctx, SceneManagerEvent event) {
     // Back is left unconsumed and returns to the read result
     if(event.type == SceneManagerEventTypeCustom) {
         scene_manager_set_scene_state(uhf_app->scene_manager, UHFSceneTagMenu, event.event);
-        if(event.event == SubmenuIndexSave) {
+        if(event.event == UHFTagMenuSave) {
             scene_manager_set_scene_state(
                 uhf_app->scene_manager, UHFSceneSaveName, UHFSaveModeTag);
             scene_manager_next_scene(uhf_app->scene_manager, UHFSceneSaveName);
             consumed = true;
-        } else if(event.event == SubmenuIndexInfo) {
+        } else if(event.event == UHFTagMenuInfo) {
             scene_manager_next_scene(uhf_app->scene_manager, UHFSceneDeviceInfo);
             consumed = true;
-        } else if(event.event == SubmenuIndexWrite) {
+        } else if(event.event == UHFTagMenuWrite) {
             scene_manager_next_scene(uhf_app->scene_manager, UHFSceneWriteTag);
             consumed = true;
-        } else if(event.event == SubmenuIndexCheckWritable) {
+        } else if(event.event == UHFTagMenuCheckWritable) {
             // it changes a bit of the tag for a moment
             if(uhf_show_message(
                    uhf_app,
@@ -76,17 +67,26 @@ bool uhf_scene_tag_menu_on_event(void* ctx, SceneManagerEvent event) {
                 scene_manager_next_scene(uhf_app->scene_manager, UHFSceneCheckWritable);
             }
             consumed = true;
-        } else if(event.event == SubmenuIndexLock) {
+        } else if(event.event == UHFTagMenuLock) {
             // the TID of most tags is locked already
             uhf_app->worker->lock_action = M100LockWithPassword;
             uhf_app->worker->lock_banks = WRITE_EPC | WRITE_USER | WRITE_RFU;
             scene_manager_set_scene_state(uhf_app->scene_manager, UHFSceneLock, 0);
             scene_manager_next_scene(uhf_app->scene_manager, UHFSceneLock);
             consumed = true;
-        } else if(event.event == SubmenuIndexKill) {
+        } else if(event.event == UHFTagMenuKill) {
             // start from the password that was read, if there is one
             UHFTag* uhf_tag = uhf_app->uhf_device->uhf_tag_wrapper->uhf_tag;
             const uint8_t* kill_pwd = uhf_tag_get_kill_pwd(uhf_tag);
+            if(kill_pwd && !uhf_pwd_to_number(kill_pwd)) {
+                uhf_show_message(
+                    uhf_app,
+                    &I_WarningDolphinFlip_45x42,
+                    "No Kill Pwd",
+                    "Kill needs one.\nSet it in Edit,\nthen write it",
+                    NULL);
+                return true;
+            }
             memset(uhf_app->editor.used_kill_pwd, 0, UHF_PASSWORD_BYTES);
             if(kill_pwd) memcpy(uhf_app->editor.used_kill_pwd, kill_pwd, UHF_PASSWORD_BYTES);
             scene_manager_set_scene_state(

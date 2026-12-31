@@ -6,6 +6,11 @@ static bool uhf_scene_lock_tag_unlocks(const UHFWorker* worker) {
     return worker->lock_action == M100LockOpen || worker->lock_action == M100LockOpenForever;
 }
 
+static void uhf_scene_lock_tag_start(UHFApp* uhf_app) {
+    uhf_worker_start(uhf_app->worker, UHFWorkerStateLockTag, uhf_worker_event_callback, uhf_app);
+    uhf_blink_start(uhf_app);
+}
+
 void uhf_scene_lock_tag_on_enter(void* ctx) {
     UHFApp* uhf_app = ctx;
     if(scene_manager_get_scene_state(uhf_app->scene_manager, UHFSceneLockTag) ==
@@ -25,8 +30,7 @@ void uhf_scene_lock_tag_on_enter(void* ctx) {
         AlignTop);
     popup_set_icon(popup, 0, 3, &I_RFIDDolphinSend_97x61);
     view_dispatcher_switch_to_view(uhf_app->view_dispatcher, UHFViewPopup);
-    uhf_worker_start(uhf_app->worker, UHFWorkerStateLockTag, uhf_worker_event_callback, uhf_app);
-    uhf_blink_start(uhf_app);
+    uhf_scene_lock_tag_start(uhf_app);
 }
 
 static void uhf_scene_lock_tag_show_done(UHFApp* uhf_app) {
@@ -47,7 +51,11 @@ static void uhf_scene_lock_tag_show_done(UHFApp* uhf_app) {
 static void uhf_scene_lock_tag_show_error(UHFApp* uhf_app, uint32_t event) {
     if(event == UHFCustomEventWorkerNoPassword) {
         uhf_show_message(
-            uhf_app, &I_WarningDolphinFlip_45x42, "No Password", "Set one with\nEdit first", NULL);
+            uhf_app,
+            &I_WarningDolphinFlip_45x42,
+            "No Password",
+            "Set one in Edit,\nthen write it",
+            NULL);
     } else if(!uhf_show_worker_error(uhf_app, event)) {
         FuriString* text = furi_string_alloc_set("Tag refused:\n");
         uhf_format_banks(text, uhf_app->worker->refused, 2);
@@ -75,12 +83,13 @@ bool uhf_scene_lock_tag_on_event(void* ctx, SceneManagerEvent event) {
     case UHFCustomEventWorkerLocked: {
         notification_message(uhf_app->notifications, &sequence_error);
         bool had_one = uhf_app->worker->lock_pwd;
-        if(!uhf_show_message(
-               uhf_app,
-               had_one ? &I_DolphinMad_66x47 : &I_WarningDolphinFlip_45x42,
-               had_one ? "Wrong\nPassword" : "Tag Is Locked",
-               had_one ? NULL : "It wants its\npassword",
-               had_one ? "Retry" : "Unlock")) {
+        if(!(had_one ? uhf_ask_retry(uhf_app, &I_DolphinMad_66x47, "Wrong\nPassword", NULL) :
+                       uhf_show_message(
+                           uhf_app,
+                           &I_WarningDolphinFlip_45x42,
+                           "Tag Is Locked",
+                           "It wants its\npassword",
+                           "Unlock"))) {
             break;
         }
         uhf_app->worker->lock_tried = 0; // it goes on with the new password
@@ -90,8 +99,16 @@ bool uhf_scene_lock_tag_on_event(void* ctx, SceneManagerEvent event) {
         scene_manager_next_scene(uhf_app->scene_manager, UHFSceneEditBytes);
         return true;
     }
-    case UHFCustomEventWorkerFail:
     case UHFCustomEventWorkerManyTags:
+        // nothing was changed yet
+        uhf_app->worker->lock_tried = 0;
+        uhf_blink_stop(uhf_app);
+        notification_message(uhf_app->notifications, &sequence_error);
+        if(!uhf_ask_retry_many(uhf_app)) break;
+        uhf_worker_stop(uhf_app->worker);
+        uhf_scene_lock_tag_start(uhf_app);
+        return true;
+    case UHFCustomEventWorkerFail:
     case UHFCustomEventWorkerNoAnswer:
     case UHFCustomEventWorkerNoPassword:
     case UHFCustomEventWorkerWrongTag:

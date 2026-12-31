@@ -740,9 +740,7 @@ static WriteCheck
 
 // Whether a write includes this bank: if it is on in the settings, or was edited.
 static bool writes_bank(UHFWorker* uhf_worker, const UHFTag* uhf_tag, WriteMask mask) {
-    if(m100_is_write_mask_enabled(uhf_worker->module, mask)) return true;
-    // Most tags have a locked TID, so trying to write that would mostly end in an error
-    return mask != WRITE_TID && (uhf_tag->edited & mask);
+    return m100_is_write_mask_enabled(uhf_worker->module, mask) || uhf_tag->edited & mask;
 }
 
 // Read what a bank of the tag holds now. Returns whether that was all of it.

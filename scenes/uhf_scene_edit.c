@@ -98,8 +98,9 @@ static void uhf_scene_edit_add_password(
     uint8_t row,
     const char* label,
     const uint8_t* password) {
-    char text[9] = "none";
-    if(password) snprintf(text, sizeof(text), "%08lX", uhf_pwd_to_number(password));
+    char text[8] = "none";
+    // there is no room for all of it
+    if(password) snprintf(text, sizeof(text), "..%02X%02X", password[2], password[3]);
     uhf_scene_edit_add_row(uhf_app, row, label, text);
 }
 
@@ -200,22 +201,20 @@ static bool uhf_scene_edit_done(UHFApp* uhf_app) {
         scene_manager_next_scene(uhf_app->scene_manager, UHFSceneSaveSuccess);
         return true;
     }
-    // show the edited tag, from where it can be saved or written
+    // on to the menu, from where it can be saved or written
     notification_message(uhf_app->notifications, &sequence_success);
-    if(is_new) {
-        if(changes) uhf_app->new_tag_unsaved = true;
-        if(!scene_manager_search_and_switch_to_previous_scene(
-               uhf_app->scene_manager, UHFSceneTagMenu)) {
-            scene_manager_next_scene(uhf_app->scene_manager, UHFSceneTagMenu);
-        }
-        return true;
+    if(changes) uhf_app->tag_unsaved = true;
+    scene_manager_set_scene_state(
+        uhf_app->scene_manager, UHFSceneTagMenu, is_new ? UHFTagMenuSave : UHFTagMenuWrite);
+    if(!scene_manager_search_and_switch_to_previous_scene(
+           uhf_app->scene_manager, UHFSceneTagMenu)) {
+        scene_manager_next_scene(uhf_app->scene_manager, UHFSceneTagMenu);
     }
-    return scene_manager_search_and_switch_to_previous_scene(
-        uhf_app->scene_manager, UHFSceneReadTagSuccess);
+    return true;
 }
 
 static bool uhf_scene_edit_back(UHFApp* uhf_app) {
-    bool unsaved = uhf_scene_edit_is_new(uhf_app) && uhf_app->new_tag_unsaved;
+    bool unsaved = uhf_scene_edit_is_new(uhf_app) && uhf_app->tag_unsaved;
     if(!uhf_scene_edit_get_changes(uhf_app) && !unsaved) return false;
     DialogMessageButton button = uhf_ask(uhf_app, "Keep\nEdits?", "Discard", "Keep");
     if(button == DialogMessageButtonRight) return uhf_scene_edit_done(uhf_app);

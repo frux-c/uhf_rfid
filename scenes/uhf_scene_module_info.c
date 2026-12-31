@@ -16,12 +16,29 @@ void uhf_scene_module_info_widget_callback(GuiButtonType result, InputType type,
     }
 }
 
+static bool uhf_scene_module_info_is_start(UHFApp* uhf_app) {
+    return scene_manager_get_scene_state(uhf_app->scene_manager, UHFSceneModuleInfo) ==
+           UHFModuleInfoStart;
+}
+
+// From the settings, the Back key is enough
+static void uhf_scene_module_info_add_skip(UHFApp* uhf_app) {
+    if(!uhf_scene_module_info_is_start(uhf_app)) return;
+    widget_add_button_element(
+        uhf_app->widget,
+        GuiButtonTypeRight,
+        "Skip",
+        uhf_scene_module_info_widget_callback,
+        uhf_app);
+}
+
 static void uhf_scene_module_info_show_detecting(UHFApp* uhf_app) {
     Widget* widget = uhf_app->widget;
     widget_reset(widget);
     widget_add_icon_element(widget, 0, 10, &I_DolphinWait_59x54);
     widget_add_string_multiline_element(
         widget, 68, 30, AlignLeft, AlignCenter, FontPrimary, "Detecting\nModule");
+    uhf_scene_module_info_add_skip(uhf_app);
 }
 
 static void uhf_scene_module_info_start_verify(UHFApp* uhf_app) {
@@ -42,9 +59,6 @@ static void uhf_scene_module_info_show_found(UHFApp* uhf_app) {
     furi_string_printf(
         text, "HW: %s\nSW: %s\nMfr: %s", info->hw_version, info->sw_version, info->manufacturer);
     widget_add_text_scroll_element(widget, 2, 15, 118, 34, furi_string_get_cstr(text));
-    widget_add_button_element(
-        widget, GuiButtonTypeRight, "Continue", uhf_scene_module_info_widget_callback, uhf_app);
-
     furi_string_free(text);
 }
 
@@ -56,45 +70,52 @@ static void uhf_scene_module_info_show_missing(UHFApp* uhf_app) {
     widget_add_string_multiline_element(
         widget, 3, 18, AlignLeft, AlignTop, FontSecondary, "Check wiring\nand 5V");
     widget_add_icon_element(widget, 79, 0, &I_DolphinCry_49x54);
+    uhf_scene_module_info_add_skip(uhf_app);
     widget_add_button_element(
         widget, GuiButtonTypeLeft, "Retry", uhf_scene_module_info_widget_callback, uhf_app);
-    widget_add_button_element(
-        widget, GuiButtonTypeRight, "Skip", uhf_scene_module_info_widget_callback, uhf_app);
 }
 
 void uhf_scene_module_info_on_enter(void* ctx) {
     UHFApp* uhf_app = ctx;
-    uhf_scene_module_info_start_verify(uhf_app);
+    if(uhf_app->device_verified) {
+        uhf_scene_module_info_show_found(uhf_app);
+    } else {
+        uhf_scene_module_info_start_verify(uhf_app);
+    }
     view_dispatcher_switch_to_view(uhf_app->view_dispatcher, UHFViewWidget);
+}
+
+// To the main menu, or back to the settings
+static bool uhf_scene_module_info_leave(UHFApp* uhf_app) {
+    return uhf_scene_module_info_is_start(uhf_app) ?
+               scene_manager_search_and_switch_to_another_scene(
+                   uhf_app->scene_manager, UHFSceneStart) :
+               scene_manager_previous_scene(uhf_app->scene_manager);
 }
 
 bool uhf_scene_module_info_on_event(void* ctx, SceneManagerEvent event) {
     UHFApp* uhf_app = ctx;
-    bool consumed = false;
     if(event.type == SceneManagerEventTypeBack) {
-        // not consumed: this is the first scene, so the app exits
+        // not consumed: the app exits if this is the first scene
         uhf_worker_change_state(uhf_app->worker, UHFWorkerStateStop);
-    } else if(event.type == SceneManagerEventTypeCustom) {
-        if(event.event == GuiButtonTypeRight) {
-            scene_manager_search_and_switch_to_another_scene(
-                uhf_app->scene_manager, UHFSceneStart);
-            consumed = true;
-        } else if(event.event == GuiButtonTypeLeft) {
-            if(!uhf_app->device_verified) {
-                uhf_worker_stop(uhf_app->worker);
-                uhf_scene_module_info_start_verify(uhf_app);
-            }
-            consumed = true;
-        } else if(event.event == UHFCustomEventVerifyDone) {
-            if(uhf_app->device_verified) {
-                uhf_scene_module_info_show_found(uhf_app);
-            } else {
-                uhf_scene_module_info_show_missing(uhf_app);
-            }
-            consumed = true;
-        }
+        return false;
     }
-    return consumed;
+    if(event.type != SceneManagerEventTypeCustom) return false;
+    if(event.event == GuiButtonTypeRight) return uhf_scene_module_info_leave(uhf_app);
+    if(event.event == GuiButtonTypeLeft) {
+        uhf_worker_stop(uhf_app->worker);
+        uhf_scene_module_info_start_verify(uhf_app);
+        return true;
+    }
+    if(event.event != UHFCustomEventVerifyDone) return false;
+    if(!uhf_app->device_verified) {
+        uhf_scene_module_info_show_missing(uhf_app);
+    } else if(uhf_scene_module_info_is_start(uhf_app)) {
+        return uhf_scene_module_info_leave(uhf_app);
+    } else {
+        uhf_scene_module_info_show_found(uhf_app);
+    }
+    return true;
 }
 
 void uhf_scene_module_info_on_exit(void* ctx) {

@@ -2,6 +2,8 @@
 
 // Choose what to lock or unlock on the current tag
 
+static VariableItem* uhf_scene_lock_start_item; // says what it will do
+
 enum {
     UHFLockItemAction,
     UHFLockItemForever,
@@ -36,6 +38,14 @@ static void uhf_scene_lock_show_action(VariableItem* item, bool unlock) {
     variable_item_set_current_value_text(item, unlock ? "Unlock" : "Lock");
 }
 
+static void uhf_scene_lock_show_start(const UHFWorker* worker) {
+    const bool forever = uhf_scene_lock_is_forever(worker);
+    variable_item_set_item_label(
+        uhf_scene_lock_start_item,
+        uhf_scene_lock_unlocks(worker) ? (forever ? "Unlock Forever" : "Unlock Now") :
+                                         (forever ? "Lock Forever" : "Lock Now"));
+}
+
 static void uhf_scene_lock_show_yes(VariableItem* item, bool chosen) {
     variable_item_set_current_value_index(item, chosen);
     variable_item_set_current_value_text(item, chosen ? "Yes" : "No");
@@ -46,6 +56,7 @@ static void uhf_scene_lock_set_action(VariableItem* item) {
     const bool unlock = variable_item_get_current_value_index(item);
     uhf_scene_lock_choose(uhf_app->worker, unlock, uhf_scene_lock_is_forever(uhf_app->worker));
     uhf_scene_lock_show_action(item, unlock);
+    uhf_scene_lock_show_start(uhf_app->worker);
 }
 
 static void uhf_scene_lock_set_forever(VariableItem* item) {
@@ -53,6 +64,7 @@ static void uhf_scene_lock_set_forever(VariableItem* item) {
     const bool forever = variable_item_get_current_value_index(item);
     uhf_scene_lock_choose(uhf_app->worker, uhf_scene_lock_unlocks(uhf_app->worker), forever);
     uhf_scene_lock_show_yes(item, forever);
+    uhf_scene_lock_show_start(uhf_app->worker);
 }
 
 static void uhf_scene_lock_set_bank(VariableItem* item) {
@@ -86,7 +98,8 @@ void uhf_scene_lock_on_enter(void* ctx) {
             list, uhf_scene_lock_banks[i].label, 2, uhf_scene_lock_set_bank, uhf_app);
         uhf_scene_lock_show_yes(item, uhf_app->worker->lock_banks & uhf_scene_lock_banks[i].mask);
     }
-    variable_item_list_add(list, "Start", 1, NULL, uhf_app);
+    uhf_scene_lock_start_item = variable_item_list_add(list, "", 1, NULL, uhf_app);
+    uhf_scene_lock_show_start(uhf_app->worker);
     variable_item_list_set_enter_callback(list, uhf_scene_lock_enter_callback, uhf_app);
     variable_item_list_set_selected_item(
         list, scene_manager_get_scene_state(uhf_app->scene_manager, UHFSceneLock));
@@ -102,6 +115,12 @@ bool uhf_scene_lock_on_event(void* ctx, SceneManagerEvent event) {
     scene_manager_set_scene_state(uhf_app->scene_manager, UHFSceneLock, event.event);
     if(!uhf_app->worker->lock_banks) {
         notification_message(uhf_app->notifications, &sequence_error);
+        uhf_show_message(
+            uhf_app,
+            &I_WarningDolphinFlip_45x42,
+            "Choose a Bank",
+            "Set at least\none to Yes",
+            NULL);
         return true;
     }
     const bool unlock = uhf_scene_lock_unlocks(uhf_app->worker);

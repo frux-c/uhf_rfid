@@ -9,19 +9,19 @@
  *  ◀ Again              Done ▶
  *
  *  If the tag shows another PC than the original, that and the reason come before the EPC. Then
- *  there is a button to try and change that. If it also refused some banks, those come first.
+ *  there is a button to try and change that. If it also refused some banks, those come first, and
+ *  Again is Retry.
  */
 
 static void uhf_scene_write_tag_success_cat_refused(FuriString* text, const UHFWorker* worker) {
     if(!worker->refused) return;
-    furi_string_cat(text, "\e#Not written:\n");
-    uhf_format_banks(text, worker->refused, 4);
-    furi_string_cat_printf(
+    furi_string_cat(
         text,
-        "\n%s\n",
-        !worker->too_big                   ? "Locked on this tag" :
-        worker->too_big == worker->refused ? "Too big for this tag" :
-                                             "Locked or too big");
+        !worker->too_big                   ? "Locked: " :
+        worker->too_big == worker->refused ? "Too big: " :
+                                             "Locked or too big:\n");
+    uhf_format_banks(text, worker->refused, 4);
+    furi_string_push_back(text, '\n');
 }
 
 static void uhf_scene_write_tag_success_cat_pc(FuriString* text, const UHFWorker* worker) {
@@ -59,8 +59,10 @@ void uhf_scene_write_tag_success_on_enter(void* ctx) {
     UHFTag* uhf_tag = uhf_app->worker->uhf_tag_wrapper->uhf_tag;
     Widget* widget = uhf_app->widget;
     FuriString* temp_str = furi_string_alloc();
-    uhf_app->new_tag_unsaved = false;
 
+    const uint8_t written = uhf_app->worker->written;
+    const uint8_t refused = uhf_app->worker->refused;
+    if(written) uhf_app->tag_unsaved = false;
     widget_add_string_element(
         widget,
         2,
@@ -68,9 +70,16 @@ void uhf_scene_write_tag_success_on_enter(void* ctx) {
         AlignLeft,
         AlignTop,
         FontPrimary,
-        uhf_app->worker->refused ? "Partly Written" : "Write Success");
-    const uint8_t written = uhf_app->worker->written;
-    furi_string_set(temp_str, written ? "Wrote " : "Wrote nothing (see Settings)");
+        written && refused ? "Partly Written" :
+        written            ? "Write Success" :
+        refused            ? "Write Failed" :
+                             "Nothing Written");
+    // without a refusal, there was nothing to write
+    furi_string_set(
+        temp_str,
+        written ? "Wrote " :
+        refused ? "The tag is as it was" :
+                  "Turn on Write in Settings");
     uhf_format_banks(temp_str, written, 4);
     widget_add_string_element(
         widget, 2, 13, AlignLeft, AlignTop, FontSecondary, furi_string_get_cstr(temp_str));
@@ -88,7 +97,11 @@ void uhf_scene_write_tag_success_on_enter(void* ctx) {
     }
 
     widget_add_button_element(
-        widget, GuiButtonTypeLeft, "Again", uhf_scene_write_tag_success_widget_callback, uhf_app);
+        widget,
+        GuiButtonTypeLeft,
+        written && !refused ? "Again" : "Retry",
+        uhf_scene_write_tag_success_widget_callback,
+        uhf_app);
     if(uhf_worker_get_pc_difference(uhf_app->worker) & UHF_PC_UMI) {
         widget_add_button_element(
             widget,

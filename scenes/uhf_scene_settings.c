@@ -5,14 +5,12 @@ static const char* const on_off[] = {"Off", "On"};
 static const char* const yes_no[] = {"No", "Yes"};
 static const char* const multi_read_banks[] = {"EPC", "All banks"};
 
-// Item order in the list; write toggles follow the module settings
+// Item order in the list: what is rarely changed comes last
 enum {
-    UHFSettingsItemBaudRate,
     UHFSettingsItemPower,
     UHFSettingsItemRegion,
-    UHFSettingsItemHopping,
     UHFSettingsItemMultiRead,
-    UHFSettingsItemAccessPwd,
+    UHFSettingsItemUsePwd,
     UHFSettingsItemWriteFirst,
 };
 
@@ -27,6 +25,12 @@ static const UHFSettingsWriteItem uhf_settings_write_items[] = {
     {"Write TID", WRITE_TID},
     {"Write User", WRITE_USER},
     {"Write RFU", WRITE_RFU},
+};
+
+enum {
+    UHFSettingsItemHopping = UHFSettingsItemWriteFirst + COUNT_OF(uhf_settings_write_items),
+    UHFSettingsItemBaudRate,
+    UHFSettingsItemModuleInfo,
 };
 
 static uint8_t uhf_settings_get_module_baudrate_index(M100Module* module) {
@@ -154,14 +158,6 @@ void uhf_scene_settings_on_enter(void* ctx) {
     VariableItem* item;
 
     item = variable_item_list_add(
-        variable_item_list,
-        "Baud Rate",
-        BAUD_RATES_COUNT,
-        uhf_settings_set_module_baudrate,
-        uhf_app);
-    uhf_settings_show_baudrate(item, uhf_module);
-
-    item = variable_item_list_add(
         variable_item_list, "Power", POWER_DBM_COUNT, uhf_settings_set_module_power, uhf_app);
     uhf_settings_show_power(item, uhf_module);
 
@@ -174,10 +170,6 @@ void uhf_scene_settings_on_enter(void* ctx) {
     uhf_settings_show_region(item, uhf_module);
 
     item = variable_item_list_add(
-        variable_item_list, "Freq Hopping", 2, uhf_settings_set_module_hopping, uhf_module);
-    uhf_settings_show_hopping(item, uhf_module);
-
-    item = variable_item_list_add(
         variable_item_list, "Multi Read", 2, uhf_settings_set_multi_read, uhf_app);
     uint8_t multi_read_index = uhf_app->worker->settings.read_banks ? 1 : 0;
     variable_item_set_current_value_index(item, multi_read_index);
@@ -185,8 +177,9 @@ void uhf_scene_settings_on_enter(void* ctx) {
 
     char pwd_text[9];
     uint32_t access_pwd = uhf_app->worker->access_pwd;
-    snprintf(pwd_text, sizeof(pwd_text), "%08lX", access_pwd);
-    item = variable_item_list_add(variable_item_list, "Access Pwd", 1, NULL, uhf_app);
+    // there is no room for all of it
+    snprintf(pwd_text, sizeof(pwd_text), "..%04lX", access_pwd & 0xFFFF);
+    item = variable_item_list_add(variable_item_list, "Use Password", 1, NULL, uhf_app);
     variable_item_set_current_value_text(item, access_pwd ? pwd_text : "none");
 
     for(size_t i = 0; i < COUNT_OF(uhf_settings_write_items); i++) {
@@ -202,6 +195,20 @@ void uhf_scene_settings_on_enter(void* ctx) {
         variable_item_set_current_value_text(item, yes_no[value_index]);
     }
 
+    item = variable_item_list_add(
+        variable_item_list, "Freq Hopping", 2, uhf_settings_set_module_hopping, uhf_module);
+    uhf_settings_show_hopping(item, uhf_module);
+
+    item = variable_item_list_add(
+        variable_item_list,
+        "Baud Rate",
+        BAUD_RATES_COUNT,
+        uhf_settings_set_module_baudrate,
+        uhf_app);
+    uhf_settings_show_baudrate(item, uhf_module);
+
+    variable_item_list_add(variable_item_list, "Module Info", 1, NULL, uhf_app);
+
     variable_item_list_set_enter_callback(
         variable_item_list, uhf_settings_enter_callback, uhf_app);
     variable_item_list_set_selected_item(
@@ -215,10 +222,17 @@ bool uhf_scene_settings_on_event(void* ctx, SceneManagerEvent event) {
     if(event.type == SceneManagerEventTypeBack) {
         scene_manager_set_scene_state(uhf_app->scene_manager, UHFSceneSettings, 0);
     }
-    if(event.type != SceneManagerEventTypeCustom || event.event != UHFSettingsItemAccessPwd) {
+    if(event.type != SceneManagerEventTypeCustom) return false;
+    if(event.event != UHFSettingsItemUsePwd && event.event != UHFSettingsItemModuleInfo) {
         return false;
     }
     scene_manager_set_scene_state(uhf_app->scene_manager, UHFSceneSettings, event.event);
+    if(event.event == UHFSettingsItemModuleInfo) {
+        scene_manager_set_scene_state(
+            uhf_app->scene_manager, UHFSceneModuleInfo, UHFModuleInfoSettings);
+        scene_manager_next_scene(uhf_app->scene_manager, UHFSceneModuleInfo);
+        return true;
+    }
     uhf_app->editor.target = UHFEditUsedPwd;
     scene_manager_next_scene(uhf_app->scene_manager, UHFSceneEditBytes);
     return true;

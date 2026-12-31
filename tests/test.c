@@ -960,8 +960,8 @@ static void test_write_short_rfu(void) {
     }
 }
 
-// What was edited gets written, also if it is off in the settings, except for the TID. One
-// that can't be changed doesn't keep the rest from being written.
+// What was edited gets written, also if it is off in the settings. A TID that can't be changed
+// doesn't keep the rest from being written.
 static void test_write_edited(void) {
     SimTag* tag = sim_add_tag(EPC_A, TID_A, "0000", "0000 0000 0000 0000");
     tag->tid_locked = true;
@@ -974,15 +974,17 @@ static void test_write_edited(void) {
     CHECK(HAS_TID(&tag->tag, TID_A) && HAS_RFU(&tag->tag, "0000 0000 0000 0000"));
     uhf_tag_set_epc(source, (const uint8_t[]){0xAB, 0xCD}, 2);
     uhf_tag_set_epc_pc(source, 0x0800);
-    source->edited = WRITE_EPC | WRITE_TID;
+    source->edited = WRITE_EPC;
     CHECK(sim_run(worker, UHFWorkerStateWriteSingle, 20000) == UHFWorkerEventSuccess);
     CHECK(HAS_EPC(&tag->tag, "ABCD") && HAS_TID(&tag->tag, TID_A));
     source->edited = WRITE_TID | WRITE_RFU;
-    m100_enable_write_mask(worker->module, WRITE_TID);
     CHECK(sim_run(worker, UHFWorkerStateWriteSingle, 20000) == UHFWorkerEventFail);
     CHECK(HAS_EPC(&tag->tag, "ABCD") && HAS_RFU(&tag->tag, "0102 0304 0506 0708"));
     CHECK(HAS_TID(&tag->tag, TID_A) && worker->refused == WRITE_TID);
     CHECK(worker->written == (WRITE_EPC | WRITE_RFU) && !worker->too_big);
+    tag->tid_locked = false;
+    CHECK(sim_run(worker, UHFWorkerStateWriteSingle, 20000) == UHFWorkerEventSuccess);
+    CHECK(HAS_TID(&tag->tag, "E280 1160 2000 1234 5678 9ABC") && worker->written & WRITE_TID);
     check_module_restored(worker, 26);
     sim_worker_free(worker);
 }
