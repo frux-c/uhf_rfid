@@ -73,15 +73,15 @@ static bool uhf_scene_read_tag_success_confirm(UHFApp* uhf_app, bool retry) {
     DialogMessage* message = dialog_message_alloc();
     dialog_message_set_header(
         message,
-        retry     ? "Retry Reading?" :
-        from_list ? "Exit to Tag List?" :
-                    "Exit to UHF Menu?",
-        64,
-        0,
-        AlignCenter,
+        retry     ? "Retry\nReading?" :
+        from_list ? "Exit to\nTag List?" :
+                    "Exit to\nUHF Menu?",
+        3,
+        3,
+        AlignLeft,
         AlignTop);
-    dialog_message_set_text(
-        message, "All unsaved data will be lost", 64, 12, AlignCenter, AlignTop);
+    dialog_message_set_text(message, "Unsaved data\nwill be lost", 3, 29, AlignLeft, AlignTop);
+    dialog_message_set_icon(message, &I_DolphinAsk_60x54, 68, 0);
     // "Continue" would cover Save
     dialog_message_set_buttons(message, "Back", "Save", retry ? "Retry" : "Exit");
     const DialogMessageButton button = dialog_message_show(uhf_app->uhf_device->dialogs, message);

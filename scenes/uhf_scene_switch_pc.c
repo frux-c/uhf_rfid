@@ -35,7 +35,7 @@ void uhf_open_switch_pc(UHFApp* uhf_app) {
 void uhf_scene_switch_pc_on_enter(void* ctx) {
     UHFApp* uhf_app = ctx;
     Popup* popup = uhf_app->popup;
-    popup_set_header(popup, "Switching\n[UHF] RFID\nTag", 68, 30, AlignLeft, AlignTop);
+    popup_set_header(popup, "Fixing PC", 68, 30, AlignLeft, AlignTop);
     popup_set_icon(popup, 0, 3, &I_RFIDDolphinSend_97x61);
     view_dispatcher_switch_to_view(uhf_app->view_dispatcher, UHFViewPopup);
     uhf_worker_start(uhf_app->worker, UHFWorkerStateSwitchPc, uhf_worker_event_callback, uhf_app);
