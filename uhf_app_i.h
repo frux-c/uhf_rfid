@@ -180,14 +180,23 @@ void uhf_reset_variable_item_list(UHFApp* uhf);
 DialogMessageButton
     uhf_ask(UHFApp* uhf_app, const char* question, const char* left, const char* right);
 
-/** Show a message with a dolphin (or NULL) on the right, and wait for a button. Next to it is room for
- *  about 12 characters a line. Without a text (NULL), the header can have two lines.
- *  Returns whether action was chosen (NULL for only a Back button). */
+/** Show a message with a dolphin on the right (NULL for none), and wait for a button. Next to it
+ *  is room for about 12 characters a line. Without a text (NULL), the header can have two lines.
+ *  Returns whether action was chosen (NULL for only an OK button). */
 bool uhf_show_message(
     UHFApp* uhf,
     const Icon* icon,
     const char* header,
     const char* text,
+    const char* action);
+
+/** The same with another label than Back on the left button, for where it goes on. */
+bool uhf_show_step(
+    UHFApp* uhf,
+    const Icon* icon,
+    const char* header,
+    const char* text,
+    const char* left,
     const char* action);
 
 /** Worker callback for what changes a tag: sends the custom event of the same name, or
@@ -199,8 +208,7 @@ bool uhf_show_worker_error(UHFApp* uhf, uint32_t event);
 /** Tell the user if the worker had to leave a tag with a word that isn't the original one. */
 void uhf_warn_not_put_back(UHFApp* uhf);
 
-/** Ask, then switch the PC of the current tag, or give the tag just written the one of the
- *  original. */
+/** Ask, then give the tag that was just written the PC of the original. */
 void uhf_open_switch_pc(UHFApp* uhf);
 
 void uhf_show_loading_popup(void* context, bool show);
