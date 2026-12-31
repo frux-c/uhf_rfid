@@ -135,6 +135,7 @@ void uhf_scene_lock_tag_on_exit(void* ctx) {
     UHFWorker* worker = uhf_app->worker;
     uhf_worker_stop(worker);
     uhf_blink_stop(uhf_app);
+    uhf_warn_not_put_back(uhf_app);
     if(worker->lock_tried) {
         // the user left in the middle
         FuriString* text = furi_string_alloc_set(

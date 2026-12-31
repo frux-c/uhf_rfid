@@ -499,10 +499,14 @@ static void lock_memory(const uint8_t* cmd) {
     uint16_t kept = forever | forever << 1;
     uint16_t locks = tag->tid_locked ? tag->locks | 3 << 2 : tag->locks;
     if(!open || ((locks ^ action) & mask & kept)) {
-        reply_error(0xC4, tag, ANSWER_MS);
+        reply_error(tag->lock_silent ? 0x13 : 0xC4, tag, ANSWER_MS);
         return;
     }
     tag->locks = (tag->locks & ~mask) | action;
+    if(tag->lock_silent) {
+        reply_error(0x13, tag, ANSWER_MS);
+        return;
+    }
     if(tag->lost_write_replies) {
         tag->lost_write_replies--;
         reply_error(0x13, NULL, NO_ANSWER_MS(sim.query_q));

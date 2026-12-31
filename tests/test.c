@@ -1596,7 +1596,7 @@ static UHFWorker* reading_worker(const SimTag* tag) {
 }
 
 // The bits as the Gen2 standard has them, not as the module's code works them out
-static void test_lock_commands(void) {
+static void lock_commands(bool silent) {
     static const struct {
         WriteMask bank;
         uint16_t locked, forever, open_forever;
@@ -1609,6 +1609,9 @@ static void test_lock_commands(void) {
     for(size_t i = 0; i < COUNT_OF(parts); i++) {
         sim.tag_count = 0;
         SimTag* tag = sim_add_tag(EPC_A, TID_A, USER, "0102 0304 1122 3344");
+        tag->lock_silent = silent;
+        sim_set_pc(tag, 0x3400);
+        const UHFTag before = tag->tag;
         UHFWorker* worker = reading_worker(tag);
         worker->lock_banks = parts[i].bank;
         worker->lock_action = M100LockWithPassword;
@@ -1638,8 +1641,14 @@ static void test_lock_commands(void) {
             CHECK(sim_run(worker, UHFWorkerStateLockTag, 20000) == UHFWorkerEventFail);
             CHECK(tag->locks == parts[i].open_forever);
         }
+        CHECK(!memcmp(&tag->tag, &before, sizeof(before)) && !worker->not_put_back);
         sim_worker_free(worker);
     }
+}
+
+static void test_lock_commands(void) {
+    lock_commands(false);
+    lock_commands(true);
 }
 
 static void test_lock_weak_signal(void) {
@@ -1649,12 +1658,14 @@ static void test_lock_weak_signal(void) {
     tag->last_channel = 12;
     tag->first_write_channel = 10; // needs more power than reading
     tag->lost_write_replies = 2;
+    sim_set_pc(tag, 0x3400);
+    const UHFTag before = tag->tag;
     UHFWorker* worker = reading_worker(tag);
     worker->lock_banks = WRITE_EPC | WRITE_USER | WRITE_RFU;
     CHECK(sim_run(worker, UHFWorkerStateLockTag, 60000) == UHFWorkerEventSuccess);
     CHECK(tag->locks == (0x280 | 0x020 | 0x002));
     CHECK(worker->written == worker->lock_banks && !worker->refused);
-    CHECK(!tag->writes);
+    CHECK(!memcmp(&tag->tag, &before, sizeof(before))); // it may have looked if it is locked
     check_module_restored(worker, 26);
     sim_worker_free(worker);
 }

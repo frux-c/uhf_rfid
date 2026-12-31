@@ -29,6 +29,7 @@ typedef struct {
     uint8_t late_umi; // it takes this many reads of the EPC bank until a new one shows
     uint8_t pending; // how many are left
     uint16_t pending_pc;
+    bool lock_silent; // like a Higgs 3: does what a lock command says, but nobody hears about it
     bool accepts_same; // says yes to writes of what is there already, even if locked
     bool kill_reply_lost;
     uint16_t min_write_power; // says no to writes below that
