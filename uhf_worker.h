@@ -49,6 +49,7 @@ typedef enum {
     UHFWritableUnknown, // locked, and we don't have the right password
     UHFWritableNo, // not even with the password
     UHFWritableNoBank,
+    UHFWritableUnheard, // no answer to any write
 } UHFWritable;
 
 #define UHF_CHECK_BANKS 4 // EPC, TID, User, RFU
@@ -118,7 +119,8 @@ typedef struct UHFWorker {
     uint32_t kill_pwd;
     M100LockAction lock_action;
     uint8_t lock_banks; // WriteMasks
-    uint8_t lock_tried; // WriteMasks of banks that may have another lock now
+    uint8_t lock_tried; // WriteMasks of banks that may have another lock now, until the user knows
+    bool lock_unsure; // open now, but no word from the tag that this is for good
     uint32_t lock_pwd; // the access password of the tag that was locked, 0 for none
     UHFWritable writable[UHF_CHECK_BANKS];
     // How far the writable check is: 0 while looking for the tag, then UHF_CHECK_STEPS for each

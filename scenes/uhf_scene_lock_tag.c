@@ -30,6 +30,7 @@ void uhf_scene_lock_tag_on_enter(void* ctx) {
         AlignTop);
     popup_set_icon(popup, 0, 3, &I_RFIDDolphinSend_97x61);
     view_dispatcher_switch_to_view(uhf_app->view_dispatcher, UHFViewPopup);
+    uhf_app->worker->lock_tried = 0;
     uhf_scene_lock_tag_start(uhf_app);
 }
 
@@ -39,6 +40,8 @@ static void uhf_scene_lock_tag_show_done(UHFApp* uhf_app) {
     if(worker->lock_action == M100LockWithPassword) {
         // it may not be there to read any more
         snprintf(text, sizeof(text), "Password\n%08lX", worker->lock_pwd);
+    } else if(worker->lock_unsure) {
+        snprintf(text, sizeof(text), "Can't check\nif forever");
     }
     uhf_show_message(
         uhf_app,
@@ -100,8 +103,6 @@ bool uhf_scene_lock_tag_on_event(void* ctx, SceneManagerEvent event) {
         return true;
     }
     case UHFCustomEventWorkerManyTags:
-        // nothing was changed yet
-        uhf_app->worker->lock_tried = 0;
         uhf_blink_stop(uhf_app);
         notification_message(uhf_app->notifications, &sequence_error);
         if(!uhf_ask_retry_many(uhf_app)) break;
@@ -112,15 +113,17 @@ bool uhf_scene_lock_tag_on_event(void* ctx, SceneManagerEvent event) {
         // what it tried is told on leaving
         uhf_blink_stop(uhf_app);
         notification_message(uhf_app->notifications, &sequence_error);
-        if(!uhf_ask_retry_module(uhf_app, NULL)) break;
+        // a word that is still changed would be locked by another try
+        if(uhf_app->worker->not_put_back || !uhf_ask_retry_module(uhf_app, NULL)) break;
         uhf_worker_stop(uhf_app->worker);
         uhf_scene_lock_tag_start(uhf_app);
         return true;
     case UHFCustomEventWorkerFail:
-    case UHFCustomEventWorkerNoAnswer:
     case UHFCustomEventWorkerNoPassword:
-    case UHFCustomEventWorkerWrongTag:
         uhf_app->worker->lock_tried = 0; // the user hears about it now
+        // fall through
+    case UHFCustomEventWorkerNoAnswer:
+    case UHFCustomEventWorkerWrongTag: // it may have gone on after a lost module
         notification_message(uhf_app->notifications, &sequence_error);
         uhf_scene_lock_tag_show_error(uhf_app, event.event);
         break;

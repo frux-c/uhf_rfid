@@ -22,6 +22,7 @@ static void uhf_scene_check_writable_show(UHFApp* uhf_app) {
         [UHFWritableUnknown] = "Needs password",
         [UHFWritableNo] = "Never",
         [UHFWritableNoBank] = "No such bank",
+        [UHFWritableUnheard] = "No answer",
     };
     Widget* widget = uhf_app->widget;
     widget_reset(widget);

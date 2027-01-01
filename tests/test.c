@@ -1670,6 +1670,60 @@ static void test_lock_weak_signal(void) {
     sim_worker_free(worker);
 }
 
+// A tag can be close enough to read, but not to write. That isn't a lock.
+static void test_lock_unheard(void) {
+    SimTag* tag = sim_add_tag(EPC_A, TID_A, "0000 2233", "0102 0304 1122 3344");
+    tag->unheard = 100;
+    tag->umi_word = 0x1F00;
+    UHFWorker* worker = reading_worker(tag);
+    worker->lock_banks = WRITE_USER | WRITE_EPC;
+    for(M100LockAction action = M100LockWithPassword; action <= M100LockForever; action++) {
+        worker->lock_action = action;
+        worker->lock_tried = 0;
+        CHECK(sim_run(worker, UHFWorkerStateLockTag, 120000) == UHFWorkerEventNoAnswer);
+        CHECK(worker->lock_tried == WRITE_USER && !worker->written && !worker->refused);
+    }
+    CHECK(sim_run(worker, UHFWorkerStateCheckWritable, 120000) == UHFWorkerEventSuccess);
+    for(size_t i = 0; i < 3; i++)
+        CHECK(worker->writable[i] == UHFWritableUnheard);
+    worker->written_tid = tag->tag.tid;
+    worker->written_epc = tag->tag.epc;
+    worker->wanted_umi = UHF_PC_UMI;
+    CHECK(sim_run(worker, UHFWorkerStateSwitchPc, 120000) == UHFWorkerEventNoAnswer);
+    CHECK(!tag->changes && !worker->not_put_back);
+    sim_worker_free(worker);
+}
+
+// What a real Higgs 3 does, all at once
+static void test_lock_like_higgs3(void) {
+    for(size_t i = 0; i < 40; i++) {
+        sim.tag_count = 0;
+        SimTag* tag = sim_add_tag(EPC_A, TID_A, "1234 2233", "0102 0304 1122 3344");
+        tag->umi_word = 0x1F00;
+        tag->umi_silent = tag->lock_silent = tag->tid_locked = true;
+        tag->unheard = 60;
+        tag->shy = 50;
+        tag->stray_denials = 5;
+        sim_set_pc(tag, 0x3400);
+        const UHFTag before = tag->tag;
+        UHFWorker* worker = reading_worker(tag);
+        worker->lock_banks = WRITE_EPC | WRITE_USER | WRITE_RFU;
+        worker->access_pwd = 0x11223344;
+        worker->lock_action = M100LockWithPassword;
+        CHECK(sim_run(worker, UHFWorkerStateLockTag, 60000) == UHFWorkerEventSuccess);
+        CHECK(tag->locks == (0x280 | 0x020 | 0x002));
+        // somebody else's password doesn't lock it again
+        worker->access_pwd = 0xAABBCCDD;
+        CHECK(sim_run(worker, UHFWorkerStateLockTag, 60000) == UHFWorkerEventLocked);
+        worker->access_pwd = 0x11223344;
+        worker->lock_action = i % 2 ? M100LockOpen : M100LockForever;
+        CHECK(sim_run(worker, UHFWorkerStateLockTag, 60000) == UHFWorkerEventSuccess);
+        CHECK(tag->locks == (i % 2 ? 0 : 0x3C0 | 0x030 | 0x003));
+        CHECK(!memcmp(&tag->tag, &before, sizeof(before)) && !worker->not_put_back);
+        sim_worker_free(worker);
+    }
+}
+
 static void test_lock_needs_password(void) {
     SimTag* tag = sim_add_tag(EPC_A, TID_A, USER, RFU);
     UHFWorker* worker = reading_worker(tag);
@@ -3063,6 +3117,8 @@ int main(void) {
         TEST(lock_commands),
         TEST(lock_weak_signal),
         TEST(lock_needs_password),
+        TEST(lock_unheard),
+        TEST(lock_like_higgs3),
         TEST(lock_refused),
         TEST(late_lock_reply),
         TEST(lock_stopped),

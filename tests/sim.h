@@ -30,6 +30,9 @@ typedef struct {
     uint8_t pending; // how many are left
     uint16_t pending_pc;
     bool lock_silent; // like a Higgs 3: does what a lock command says, but nobody hears about it
+    uint8_t unheard; // percent of the writes and locks that don't reach it, though reads do
+    uint8_t shy; // percent of its refusals that nobody hears
+    uint8_t stray_denials; // percent of the commands where it denies the right password
     bool accepts_same; // says yes to writes of what is there already, even if locked
     bool kill_reply_lost;
     uint16_t min_write_power; // says no to writes below that

@@ -276,7 +276,8 @@ static bool check_password(SimTag* tag, const uint8_t* cmd, bool* open) {
     // without a password, a tag is open to everyone
     *open = !memcmp(cmd + 5, pwd, 4);
     if(!memcmp(cmd + 5, none, 4)) return true;
-    if(!memcmp(cmd + 5, pwd, 4) && sim_random(100) >= tag->garbled / 4) return true;
+    const uint8_t denials = tag->garbled / 4 + tag->stray_denials;
+    if(!memcmp(cmd + 5, pwd, 4) && (!denials || sim_random(100) >= denials)) return true;
     reply_error(0x16, tag, ANSWER_MS);
     return false;
 }
@@ -380,6 +381,10 @@ static void write_memory(const uint8_t* cmd) {
     assert(size <= 64 + (bank == EPCBank ? 4 : 0)); // 32 words, as the manual says
     SimTag* tag = reach_tag(0x10);
     if(!tag) return;
+    if(tag->unheard && sim_random(100) < tag->unheard) {
+        reply_error(0x10, NULL, ANSWER_MS);
+        return;
+    }
     uint8_t memory[4 + UHF_BANK_MAX_BYTES];
     size_t memory_size = get_bank(tag, bank, memory);
     if(bank == EPCBank) memory_size = 4 + 12; // these tags have room for 96 bits
@@ -401,7 +406,8 @@ static void write_memory(const uint8_t* cmd) {
     uint8_t lock = get_lock(tag, bank, address);
     if(bank == RFUBank && size > 4 && address < 4) lock |= get_lock(tag, bank, 4);
     if((bank == TIDBank && tag->tid_locked) || lock == 3 || ((tag->locked || lock & 2) && !open)) {
-        reply_error(0xB4, tag, ANSWER_MS);
+        const bool heard = !tag->shy || sim_random(100) >= tag->shy;
+        reply_error(heard ? 0xB4 : 0x10, tag, ANSWER_MS);
         return;
     }
     if(!size || address + size > memory_size) {
@@ -485,6 +491,10 @@ static void lock_memory(const uint8_t* cmd) {
     SimTag* tag = reach_tag(0x13);
     if(!tag) return;
     tag->lock_tries++;
+    if(tag->unheard && sim_random(100) < tag->unheard) {
+        reply_error(0x13, NULL, ANSWER_MS);
+        return;
+    }
     bool open;
     if(!check_password(tag, cmd, &open)) return;
     if(sim.power < tag->weak_below || sim.channel < tag->first_write_channel) {
