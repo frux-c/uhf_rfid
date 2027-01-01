@@ -49,6 +49,10 @@ typedef enum {
 // one read to the next.
 #define M100_TID_BYTES 12
 
+// The mask length is one byte, in bits
+#define M100_SELECT_MASK_MAX_BYTES 31U
+#define M100_SELECT_CMD_MAX        (5U + 7U + M100_SELECT_MASK_MAX_BYTES + 2U)
+
 typedef struct {
     M100ModuleInfo* info;
     WorkingRegion region;
@@ -65,6 +69,8 @@ typedef struct {
     uint8_t channel; // see m100_set_channel
     uint8_t unheard; // commands since the module last answered one
     uint32_t unheard_since; // when the first of those was sent
+    bool may_have_reset; // it may have forgotten all that it was told, see m100_restore
+    uint8_t select_cmd[M100_SELECT_CMD_MAX]; // the last one
     UHFUart* uart;
 } M100Module;
 

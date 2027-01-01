@@ -60,6 +60,8 @@ static const uint8_t uhf_worker_power_steps[] = {0, 2, 8, 4};
 // Look whether the write arrived after this many tries without an answer
 #define UHF_WORKER_WRITE_CHECK_MISSES 16
 #define UHF_WORKER_MAX_UNHEARD        2 // of those checks that find the tag, but not the new word
+// The same for a write that the user asked for, as that is worth more tries
+#define UHF_WORKER_WRITE_MAX_UNHEARD  6
 // The same for a lock, and how often it may turn out not to have worked
 #define UHF_WORKER_LOCK_CHECK_MISSES  2
 #define UHF_WORKER_LOCK_MAX_CHECKS    4
@@ -84,6 +86,7 @@ static const uint8_t uhf_worker_power_steps[] = {0, 2, 8, 4};
 #define UHF_WORKER_CHECK_TRIES        12
 
 #define UHF_WORKER_KILL_TRIES      40
+#define UHF_WORKER_KILL_ROUNDS     4 // of those, if the password is right
 #define UHF_WORKER_SAME_TID_READS  8
 // When tags have the same EPC: how many to tell apart by the TID, times to listen to each, and how
 // often to ask before giving up
@@ -109,7 +112,8 @@ static const uint8_t uhf_worker_power_steps[] = {0, 2, 8, 4};
 #define UHF_WORKER_READ_REFUSALS   3
 
 // Stop using the access password on a tag that denied it this often
-#define UHF_WORKER_MAX_DENIALS 4
+#define UHF_WORKER_MAX_DENIALS    4
+#define UHF_WORKER_MAX_PWD_CHECKS 16 // before that, for a tag that did take it
 
 // Kiloway LED tags
 #define UHF_WORKER_LED_WORD       4
@@ -120,6 +124,8 @@ static const uint8_t uhf_worker_power_steps[] = {0, 2, 8, 4};
 #define UHF_WORKER_SENSOR_WORD        8 // in the RFU bank
 #define UHF_WORKER_SENSOR_CODE_MASK   0x0FFF
 #define UHF_WORKER_SENSOR_WRITES      8
+#define UHF_WORKER_SENSOR_WRITE_TRIES 4 // for each of them, like the maker's sample code
+#define UHF_WORKER_SENSOR_MAX_WRITES  250 // in all
 #define UHF_WORKER_SENSOR_READINGS    10
 #define UHF_WORKER_SENSOR_TRIES       30
 
@@ -343,6 +349,7 @@ static bool query_selected(UHFWorker* uhf_worker) {
 static bool begin_access(UHFWorker* uhf_worker) {
     uhf_worker->module->access_pwd = uhf_worker->access_pwd;
     uhf_worker->denials = 0;
+    uhf_worker->pwd_checks = 0;
     uhf_worker->tried_pwds = 0;
     return query_selected(uhf_worker);
 }
@@ -369,10 +376,45 @@ static bool tag_refused(M100ResponseType status) {
 // everyone, so go on without it. A weak signal can look the same, hence the count.
 static bool password_denied(UHFWorker* uhf_worker, M100ResponseType status, uint8_t* denials) {
     uint32_t* access_pwd = &uhf_worker->module->access_pwd;
-    if(status == M100SuccessResponse && *access_pwd) *denials = 0;
+    // a refusal comes only after it took the password
+    if((status == M100SuccessResponse || tag_refused(status)) && *access_pwd) *denials = 0;
     if(status != M100AccessDenied) return false;
     if(++*denials >= UHF_WORKER_MAX_DENIALS) *access_pwd = 0;
     return true;
+}
+
+// Find out if the tag really doesn't take the password, by reading what is open to everyone.
+static bool takes_password(UHFWorker* uhf_worker, UHFTag* uhf_tag) {
+    size_t denials = 0;
+    for(size_t i = 0; i < UHF_WORKER_CHECK_TRIES && !uhf_worker_stopping(uhf_worker); i++) {
+        const uint8_t* data;
+        size_t size;
+        const M100ResponseType status =
+            m100_read_words(uhf_worker->module, uhf_tag, EPCBank, 1, 1, &data, &size);
+        if(status == M100SuccessResponse) return true;
+        if(status != M100AccessDenied) {
+            change_link(uhf_worker);
+        } else if(++denials >= UHF_WORKER_MAX_DENIALS) {
+            return false;
+        }
+    }
+    return true; // no telling, so go on with it
+}
+
+// The same as password_denied for a write. Those get through a lot less often than reads, so a weak
+// signal adds up to more denials before one works.
+static bool write_denied(
+    UHFWorker* uhf_worker,
+    UHFTag* uhf_tag,
+    M100ResponseType status,
+    uint8_t* denials) {
+    if(status == M100AccessDenied && uhf_worker->module->access_pwd &&
+       *denials + 1 >= UHF_WORKER_MAX_DENIALS &&
+       uhf_worker->pwd_checks < UHF_WORKER_MAX_PWD_CHECKS && takes_password(uhf_worker, uhf_tag)) {
+        uhf_worker->pwd_checks++;
+        *denials = 0;
+    }
+    return password_denied(uhf_worker, status, denials);
 }
 
 // Get ready to read the tag's next bank, from where an earlier try left off.
@@ -823,8 +865,25 @@ static void try_changed_pwd(UHFWorker* uhf_worker, UHFTag* data) {
     uhf_worker->denials = 0;
 }
 
-// Write a bank and make sure that it arrived. Returns false when stopped, or when the tag
-// won't take it (then it is marked as refused).
+// The UMI bit to flip in a new PC so that the tag takes it, as far as that is known. A Higgs 3 wants
+// the one that it shows itself.
+static uint16_t get_pc_flip(UHFWorker* uhf_worker, const UHFEpc* epc, UHFTag* uhf_tag) {
+    if(!uhf_tag_chip_is_higgs3(&uhf_tag->tid)) return 0;
+    for(size_t i = 0; i < UHF_WORKER_CHECK_TRIES && !uhf_worker_stopping(uhf_worker); i++) {
+        const uint8_t* data;
+        size_t size;
+        if(m100_read_words(uhf_worker->module, uhf_tag, EPCBank, 1, 1, &data, &size) ==
+           M100SuccessResponse) {
+            keep_link(uhf_worker);
+            return ((data[0] << 8 | data[1]) ^ epc->pc) & UHF_PC_UMI;
+        }
+        next_link(uhf_worker);
+    }
+    return 0;
+}
+
+// Write a bank and make sure that it arrived. Returns early when stopped, or when the tag won't
+// take it (then it is marked as refused).
 static void write_bank(
     UHFWorker* uhf_worker,
     WriteMask mask,
@@ -838,7 +897,12 @@ static void write_bank(
     size_t refusals = 0;
     size_t misses = 0;
     size_t silent = 0; // misses in a row without a word from the tag
-    uint16_t pc_flip = 0;
+    size_t unheard = 0; // checks that found the old data after those
+    // if it didn't hear another bank either, this is mostly about the other UMI bit
+    const size_t max_unheard = uhf_worker->unheard ? UHF_WORKER_MAX_UNHEARD :
+                                                     UHF_WORKER_WRITE_MAX_UNHEARD;
+    uint16_t pc_flip = bank == EPCBank ? get_pc_flip(uhf_worker, &uhf_tag_from->epc, uhf_tag_des) :
+                                         0;
     bool said_locked = false; // at low power it may give another reason
     if(bank == RFUBank && size < 2 * UHF_PASSWORD_BYTES) {
         // cut off by a weak signal: half a password is worse than none
@@ -854,7 +918,7 @@ static void write_bank(
             uhf_worker->module, uhf_tag_from, uhf_tag_des, bank, start / 2, word_limit, pc_flip);
         // Our password is suddenly wrong: a try before may have changed it
         bool pwd_changed = bank == RFUBank && status == M100AccessDenied && misses;
-        if(!pwd_changed && password_denied(uhf_worker, status, &uhf_worker->denials)) {
+        if(!pwd_changed && write_denied(uhf_worker, uhf_tag_des, status, &uhf_worker->denials)) {
             try_changed_pwd(uhf_worker, uhf_tag_from);
             change_write_link(uhf_worker);
             continue;
@@ -888,6 +952,7 @@ static void write_bank(
                     check_words(
                         uhf_worker, uhf_tag_des, bank, start / 2, data->data + start, part);
             if(check == WriteCheckSame || (check == WriteCheckLocked && said_yes)) {
+                unheard = 0;
                 start += part;
                 continue;
             }
@@ -905,12 +970,23 @@ static void write_bank(
                     continue;
                 }
             }
-            if(password_denied(uhf_worker, status, &uhf_worker->denials)) {
+            if(write_denied(uhf_worker, uhf_tag_des, status, &uhf_worker->denials)) {
                 try_changed_pwd(uhf_worker, uhf_tag_from);
                 continue;
             }
             // some tags claim success for a locked bank, and change nothing
             said_no = said_no || (check == WriteCheckDifferent && said_yes);
+            // The tag is there, but too far away to write, or it doesn't say that it won't
+            if(!said_yes && check != WriteCheckNoAnswer && ++unheard >= max_unheard) {
+                uhf_worker->refused |= mask;
+                if(start) uhf_worker->written |= mask;
+                if(!said_locked && check != WriteCheckLocked) {
+                    uhf_worker->unheard |= mask;
+                } else if(bank != TIDBank && !uhf_worker->module->access_pwd) {
+                    uhf_worker->needs_pwd = true;
+                }
+                return;
+            }
         }
         // locked, read-only or too short: trying forever won't change that
         if(!said_no) continue;
@@ -1314,7 +1390,7 @@ UHFWorkerEvent write_single_card(UHFWorker* uhf_worker) {
     UHFTag* from = uhf_worker->uhf_tag_wrapper->uhf_tag;
     UHFTag* des;
     if(from == NULL) return UHFWorkerEventFail;
-    uhf_worker->written = uhf_worker->refused = uhf_worker->too_big = 0;
+    uhf_worker->written = uhf_worker->refused = uhf_worker->too_big = uhf_worker->unheard = 0;
     uhf_worker->needs_pwd = false;
     uhf_worker->written_pc = 0;
     UHFWorkerEvent event = find_near_tag(uhf_worker, false, &des);
@@ -1440,28 +1516,6 @@ static UHFWorkerEvent access_only_tag(UHFWorker* uhf_worker, const UHFBank* tid)
     return UHFWorkerEventSuccess;
 }
 
-// Kill the current tag, if it is the only one around. A tag that gets a wrong password goes
-// silent for a moment, a killed one for good.
-static UHFWorkerEvent kill_tag(UHFWorker* uhf_worker) {
-    UHFWorkerEvent event = access_only_tag(uhf_worker, &uhf_worker->uhf_tag_wrapper->uhf_tag->tid);
-    if(event != UHFWorkerEventSuccess) return event;
-    UHFTag* uhf_tag = uhf_worker->uhf_tag_wrapper->uhf_tag;
-    M100Module* module = uhf_worker->module;
-    for(size_t i = 0; i < UHF_WORKER_KILL_TRIES && !uhf_worker_stopping(uhf_worker); i++) {
-        set_write_link(uhf_worker);
-        uhf_worker->changes_tag = true;
-        M100ResponseType status = m100_kill(module, uhf_tag, uhf_worker->kill_pwd);
-        if(status == M100SuccessResponse) return UHFWorkerEventSuccess;
-        if(tag_refused(status)) return UHFWorkerEventFail;
-        next_write_link(uhf_worker);
-    }
-    // is it still there, or did the answer to the kill get lost?
-    uint8_t pc[] = {uhf_tag->epc.pc >> 8, uhf_tag->epc.pc & 0xFF};
-    WriteCheck check = check_words(uhf_worker, uhf_tag, EPCBank, 1, pc, sizeof(pc));
-    if(uhf_worker_stopping(uhf_worker)) return UHFWorkerEventAborted;
-    return check == WriteCheckNoAnswer ? UHFWorkerEventNoAnswer : UHFWorkerEventFail;
-}
-
 // Read words of the current tag, for as long as it takes. Returns Success, MemoryLocked or
 // MemoryOverrun as the tag says, AccessDenied for a wrong password, or EmptyResponse when stopped.
 static M100ResponseType
@@ -1494,6 +1548,45 @@ static M100ResponseType
         next_link(uhf_worker);
     }
     return M100EmptyResponse;
+}
+
+// Kill the current tag, if it is the only one around. A tag that gets a wrong password goes
+// silent for a moment, a killed one for good. On Fail, kill_fail has the reason.
+static UHFWorkerEvent kill_tag(UHFWorker* uhf_worker) {
+    UHFWorkerEvent event = access_only_tag(uhf_worker, &uhf_worker->uhf_tag_wrapper->uhf_tag->tid);
+    if(event != UHFWorkerEventSuccess) return event;
+    UHFTag* uhf_tag = uhf_worker->uhf_tag_wrapper->uhf_tag;
+    M100Module* module = uhf_worker->module;
+    // Most tags show their password. Otherwise a wrong one can't be told from a weak signal.
+    uint8_t data[UHF_PASSWORD_BYTES];
+    const bool shown = ask_words(uhf_worker, RFUBank, 0, data, sizeof(data)) ==
+                       M100SuccessResponse;
+    if(uhf_worker_stopping(uhf_worker)) return UHFWorkerEventAborted;
+    const uint32_t pwd = shown ? uhf_pwd_to_number(data) : uhf_worker->kill_pwd;
+    if(!pwd || pwd != uhf_worker->kill_pwd) {
+        uhf_worker->kill_fail = pwd ? UHFKillWrongPassword : UHFKillNoPassword;
+        return UHFWorkerEventFail;
+    }
+    uhf_worker->kill_fail = shown ? UHFKillTooWeak : UHFKillUnsure;
+    for(size_t round = 0; round < (shown ? UHF_WORKER_KILL_ROUNDS : 1); round++) {
+        for(size_t i = 0; i < UHF_WORKER_KILL_TRIES && !uhf_worker_stopping(uhf_worker); i++) {
+            set_write_link(uhf_worker);
+            uhf_worker->changes_tag = true;
+            M100ResponseType status = m100_kill(module, uhf_tag, uhf_worker->kill_pwd);
+            if(status == M100SuccessResponse) return UHFWorkerEventSuccess;
+            if(tag_refused(status)) {
+                uhf_worker->kill_fail = UHFKillRefused;
+                return UHFWorkerEventFail;
+            }
+            next_write_link(uhf_worker);
+        }
+        // is it still there, or did the answer to the kill get lost?
+        uint8_t pc[] = {uhf_tag->epc.pc >> 8, uhf_tag->epc.pc & 0xFF};
+        const WriteCheck check = check_words(uhf_worker, uhf_tag, EPCBank, 1, pc, sizeof(pc));
+        if(uhf_worker_stopping(uhf_worker)) return UHFWorkerEventAborted;
+        if(check == WriteCheckNoAnswer) return UHFWorkerEventNoAnswer;
+    }
+    return UHFWorkerEventFail;
 }
 
 // Find out the current tag's access password. If it doesn't show it, that is the user's one.
@@ -1570,7 +1663,7 @@ static M100ResponseType change_word(
             keep_write_link(uhf_worker);
             return status;
         }
-        if(password_denied(uhf_worker, status, &denials)) {
+        if(write_denied(uhf_worker, uhf_worker->uhf_tag_wrapper->uhf_tag, status, &denials)) {
             if(!module->access_pwd) return status;
             change_write_link(uhf_worker);
         } else if(status == M100MemoryLocked) {
@@ -1909,16 +2002,24 @@ static UHFWorkerEvent switch_current_pc(UHFWorker* uhf_worker) {
     if((epc.pc & UHF_PC_UMI) == uhf_worker->wanted_umi) {
         return UHFWorkerEventSamePc; // that may well be the original
     }
-    uint32_t epc_pwd = pwd;
-    M100ResponseType status = change_locked_word(
-        uhf_worker, &epc_pwd, EPCBank, 1, old_pc ^ UHF_PC_UMI, &uhf_worker->maybe_switched);
-    const bool locked = status == M100MemoryLocked || status == M100AccessDenied;
-    event = UHFWorkerEventSuccess;
-    if(status == M100NoTagResponse || !has_wanted_umi(uhf_worker, &epc)) {
-        event = switch_umi_word(uhf_worker, pwd, &epc);
-        if(event != UHFWorkerEventSuccess && uhf_worker_stopping(uhf_worker)) {
-            return UHFWorkerEventAborted;
+    // A Higgs 3 never takes the bit in the PC itself. Another chip could have a copy of its TID.
+    const bool user_first = uhf_tag_chip_is_higgs3(&uhf_worker->written_tid);
+    event = UHFWorkerEventFail;
+    if(user_first) event = switch_umi_word(uhf_worker, pwd, &epc);
+    bool locked = false;
+    if(event == UHFWorkerEventFail && !uhf_worker_stopping(uhf_worker)) {
+        uint32_t epc_pwd = pwd;
+        M100ResponseType status = change_locked_word(
+            uhf_worker, &epc_pwd, EPCBank, 1, old_pc ^ UHF_PC_UMI, &uhf_worker->maybe_switched);
+        locked = status == M100MemoryLocked || status == M100AccessDenied;
+        if(status != M100NoTagResponse && has_wanted_umi(uhf_worker, &epc)) {
+            event = UHFWorkerEventSuccess;
+        } else if(!user_first) {
+            event = switch_umi_word(uhf_worker, pwd, &epc);
         }
+    }
+    if(event != UHFWorkerEventSuccess && uhf_worker_stopping(uhf_worker)) {
+        return UHFWorkerEventAborted;
     }
     uhf_worker->maybe_switched = event == UHFWorkerEventSuccess;
     if(event == UHFWorkerEventFail && locked) event = UHFWorkerEventLocked;
@@ -2022,22 +2123,27 @@ static UHFWorkerEvent read_temperature(UHFWorker* uhf_worker) {
         return UHFWorkerEventFail;
     }
     // The note writes zeros to User word 0. Writing back what it holds does the same job
-    // without losing data.
-    size_t writes = 0;
-    for(size_t i = 0; writes < UHF_WORKER_SENSOR_WRITES && i < UHF_WORKER_SENSOR_TRIES; i++) {
+    // without losing data. All writes have to work at one power, so if one of them doesn't, start
+    // over somewhere else.
+    size_t writes = 0, misses = 0, refusals = 0;
+    for(size_t i = 0; writes < UHF_WORKER_SENSOR_WRITES && i < UHF_WORKER_SENSOR_MAX_WRITES; i++) {
         if(uhf_worker_stopping(uhf_worker)) return UHFWorkerEventAborted;
-        bool written = m100_write_word(
-                           uhf_worker->module,
-                           uhf_worker->uhf_tag_wrapper->uhf_tag,
-                           UserBank,
-                           0,
-                           first_word) == M100SuccessResponse;
-        writes = written ? writes + 1 : 0; // they have to be in a row
-        if(written) {
-            keep_link(uhf_worker);
-        } else {
-            next_link(uhf_worker);
+        set_write_link(uhf_worker);
+        uhf_worker->changes_tag = true;
+        const M100ResponseType status = m100_write_word(
+            uhf_worker->module, uhf_worker->uhf_tag_wrapper->uhf_tag, UserBank, 0, first_word);
+        if(status == M100SuccessResponse) {
+            keep_write_link(uhf_worker);
+            writes++;
+            misses = 0;
+            continue;
         }
+        write_denied(
+            uhf_worker, uhf_worker->uhf_tag_wrapper->uhf_tag, status, &uhf_worker->denials);
+        if(tag_refused(status) && ++refusals >= UHF_WORKER_WRITE_MAX_REFUSALS) break;
+        if(writes && ++misses < UHF_WORKER_SENSOR_WRITE_TRIES) continue;
+        writes = misses = 0;
+        change_write_link(uhf_worker);
     }
     if(writes < UHF_WORKER_SENSOR_WRITES) return UHFWorkerEventFail;
 

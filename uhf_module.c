@@ -14,10 +14,6 @@
 #define M100_FRAME_OVERHEAD        (M100_HEADER_SIZE + 2U)
 // header + access pwd/bank/addr/word count + crc/pc + bank data + checksum/end
 #define M100_WRITE_CMD_MAX         (M100_HEADER_SIZE + 9U + 4U + UHF_BANK_MAX_BYTES + 2U)
-// header + select params + mask + checksum/end
-#define M100_SELECT_CMD_MAX        (M100_HEADER_SIZE + 7U + M100_SELECT_MASK_MAX_BYTES + 2U)
-// Mask length is a single byte holding the bit count.
-#define M100_SELECT_MASK_MAX_BYTES 31U
 // Frame type byte
 #define M100_TYPE_RESPONSE         0x01
 #define M100_TYPE_NOTIFICATION     0x02
@@ -85,6 +81,7 @@ static uint32_t m100_reply_timeout(const M100Module* module, uint8_t command) {
 static void m100_count_unheard(M100Module* module, uint32_t sent_at) {
     if(!module->unheard) module->unheard_since = sent_at;
     if(module->unheard < M100_LOST_COMMANDS) module->unheard++;
+    module->may_have_reset = true;
 }
 
 void m100_expect_answer(M100Module* module) {
@@ -96,9 +93,24 @@ bool m100_is_lost(const M100Module* module) {
            furi_get_tick() - module->unheard_since >= furi_ms_to_ticks(M100_LOST_MS);
 }
 
+static bool m100_restore(M100Module* module);
+static bool m100_send_hopping(M100Module* module, bool hopping);
+
+// Whether a command is for tags. Which of them hear it depends on what the module was told before.
+static bool m100_is_for_tags(uint8_t command) {
+    return command == CMD_SINGLE_POLLING.cmd[2] ||
+           command == CMD_READ_LABEL_DATA_STORAGE_AREA.cmd[2] ||
+           command == CMD_WRITE_LABEL_DATA_STORE.cmd[2] ||
+           command == CMD_LOCK_LABEL_DATA_STORE.cmd[2] ||
+           command == CMD_INACTIVATE_KILL_TAG.cmd[2];
+}
+
 static M100ResponseType
     setup_and_send_rx(M100Module* module, const uint8_t* cmd, size_t cmd_length) {
     UHFUart* uart = module->uart;
+    if(module->may_have_reset && m100_is_for_tags(cmd[2]) && !m100_restore(module)) {
+        return M100EmptyResponse;
+    }
     const bool answer_is_vague = cmd[2] == CMD_READ_LABEL_DATA_STORAGE_AREA.cmd[2] ||
                                  cmd[2] == CMD_LOCK_LABEL_DATA_STORE.cmd[2];
     if(answer_is_vague && module->unanswered == cmd[2]) {
@@ -306,6 +318,40 @@ bool m100_set_query_q(M100Module* module, uint8_t q) {
     return true;
 }
 
+// A module that loses its power for a moment goes back to its defaults, and any tag would take what
+// is for the selected one. All that shows is a command without an answer, so after one of those tell
+// it everything again. Returns false if that didn't work, then the next command tries it once more.
+static bool m100_restore(M100Module* module) {
+    const WorkingRegion region = module->region;
+    const bool region_known = module->region_known;
+    const uint16_t power = module->transmitting_power;
+    const uint8_t channel = module->channel, q = module->query_q;
+    module->may_have_reset = false; // true again if any of these gets no answer
+    // what isn't known is up to the caller, as always
+    if(region_known) m100_set_working_region(module, region);
+    if(power && !module->may_have_reset) m100_set_transmitting_power(module, power);
+    if(channel < M100_CHANNEL_UNKNOWN && !module->may_have_reset) {
+        module->channel = M100_CHANNEL_UNKNOWN; // it hops again
+        m100_set_channel(module, channel);
+    } else if(channel == M100_CHANNEL_HOPPING && !module->may_have_reset) {
+        m100_send_hopping(module, module->freq_hopping);
+    }
+    bool selects = true;
+    if(q != M100_QUERY_Q_UNKNOWN && !module->may_have_reset) selects = m100_set_query_q(module, q);
+    if(q == M100_QUERY_Q_SELECTED && selects && !module->may_have_reset) {
+        const size_t size = M100_FRAME_OVERHEAD + module->select_cmd[4];
+        selects = m100_send_simple(module, module->select_cmd, size);
+    }
+    // these are what it should have, whether or not it got them now
+    module->region = region;
+    module->region_known = region_known;
+    module->transmitting_power = power;
+    module->channel = channel;
+    module->query_q = q;
+    module->may_have_reset |= !selects;
+    return !module->may_have_reset;
+}
+
 M100ResponseType m100_single_poll(M100Module* module, UHFEpc* epc, int8_t* rssi) {
     M100ResponseType rp_type =
         setup_and_send_rx(module, CMD_SINGLE_POLLING.cmd, CMD_SINGLE_POLLING.length);
@@ -319,7 +365,7 @@ bool m100_select_matches(const UHFEpc* selected, const UHFEpc* other) {
 }
 
 M100ResponseType m100_set_select(M100Module* module, UHFTag* uhf_tag) {
-    uint8_t cmd[M100_SELECT_CMD_MAX];
+    uint8_t* cmd = module->select_cmd;
     size_t mask_length_bytes = uhf_tag_get_epc_size(uhf_tag);
     if(mask_length_bytes > M100_SELECT_MASK_MAX_BYTES) {
         mask_length_bytes = M100_SELECT_MASK_MAX_BYTES;
@@ -601,6 +647,7 @@ void m100_multi_poll_start(M100Module* module, uint16_t rounds) {
     cmd[6] = (rounds >> 8) & 0xFF;
     cmd[7] = rounds & 0xFF;
     cmd[length - 2] = checksum(cmd + 1, length - 3);
+    if(module->may_have_reset) m100_restore(module);
     furi_stream_buffer_reset(module->uart->rx_stream);
     uhf_uart_send_wait(module->uart, cmd, length);
 }

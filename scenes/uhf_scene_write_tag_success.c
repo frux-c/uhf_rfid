@@ -18,12 +18,22 @@ static void uhf_scene_write_tag_success_cat_refused(
     const UHFWorker* worker,
     size_t banks_per_line) {
     if(!worker->refused) return;
-    const bool mixed = worker->too_big && worker->too_big != worker->refused;
-    furi_string_cat(text, mixed ? "Locked/too big:" : worker->too_big ? "Too big:" : "Locked:");
+    const uint8_t refused = worker->refused, known = worker->too_big | worker->unheard;
+    const bool mixed = known && worker->too_big != refused && worker->unheard != refused;
+    furi_string_cat(
+        text,
+        !known                     ? "Locked:" :
+        worker->too_big == refused ? "Too big:" :
+        worker->unheard == refused ? "No answer:" :
+        worker->unheard            ? "Not written:" :
+                                     "Locked/too big:");
     // next to the dolphin the banks need their own line
     furi_string_push_back(text, mixed || banks_per_line < 4 ? '\n' : ' ');
-    uhf_format_banks(text, worker->refused, banks_per_line);
+    uhf_format_banks(text, refused, banks_per_line);
     furi_string_push_back(text, '\n');
+    if(worker->unheard && __builtin_popcount(refused) <= 2) {
+        furi_string_cat_str(text, "Move closer\n");
+    }
 }
 
 static void uhf_scene_write_tag_success_cat_pc(FuriString* text, const UHFWorker* worker) {

@@ -12,6 +12,7 @@ static void uhf_scene_kill_tag_worker_callback(UHFWorkerEvent event, void* ctx) 
         event == UHFWorkerEventManyTags ? UHFCustomEventWorkerManyTags :
         event == UHFWorkerEventNoAnswer ? UHFCustomEventWorkerNoAnswer :
         event == UHFWorkerEventNoModule ? UHFCustomEventWorkerNoModule :
+        event == UHFWorkerEventWrongTag ? UHFCustomEventWorkerWrongTag :
                                           UHFCustomEventWorkerFail);
 }
 
@@ -30,8 +31,26 @@ static bool uhf_scene_kill_tag_confirm(UHFApp* uhf_app) {
     return kill;
 }
 
+static void uhf_scene_kill_tag_show_fail(UHFApp* uhf_app) {
+    static const char* const reasons[] = {
+        [UHFKillUnsure] = "Move closer or\ncheck password",
+        [UHFKillTooWeak] = "Move closer\nto the tag",
+        [UHFKillWrongPassword] = "Wrong\npassword",
+        [UHFKillNoPassword] = "It has no\nkill password",
+        [UHFKillRefused] = "The tag\nrefused",
+    };
+    const UHFKillFail reason = uhf_app->worker->kill_fail;
+    uhf_show_message(
+        uhf_app,
+        reason == UHFKillWrongPassword ? &I_DolphinMad_66x47 : &I_DolphinCry_49x54,
+        "Not Killed",
+        reasons[reason],
+        NULL);
+}
+
 void uhf_scene_kill_tag_on_enter(void* ctx) {
     UHFApp* uhf_app = ctx;
+    uhf_app->worker->changes_tag = false; // that was another run's
     uint32_t step = scene_manager_get_scene_state(uhf_app->scene_manager, UHFSceneKillTag);
     // this scene comes up again after the keyboard, which moves the step on when it is done
     if(step == UHFKillStepAskPassword) {
@@ -65,28 +84,25 @@ bool uhf_scene_kill_tag_on_event(void* ctx, SceneManagerEvent event) {
     if(!killed && event.event != UHFCustomEventWorkerFail &&
        event.event != UHFCustomEventWorkerManyTags &&
        event.event != UHFCustomEventWorkerNoAnswer &&
-       event.event != UHFCustomEventWorkerNoModule) {
+       event.event != UHFCustomEventWorkerNoModule &&
+       event.event != UHFCustomEventWorkerWrongTag) {
         return false;
     }
+    const bool tried = uhf_app->worker->changes_tag;
+    uhf_app->worker->changes_tag = false; // the user hears about it now
     notification_message(uhf_app->notifications, killed ? &sequence_success : &sequence_error);
     if(killed) {
         scene_manager_next_scene(uhf_app->scene_manager, UHFSceneKillSuccess);
         return true;
     }
-    if(event.event == UHFCustomEventWorkerNoAnswer) {
+    if(event.event == UHFCustomEventWorkerNoAnswer && tried) {
         uhf_show_message(
             uhf_app, &I_DolphinCry_49x54, "No Answer", "It is dead or\nout of range", NULL);
-    } else if(event.event == UHFCustomEventWorkerNoModule && uhf_app->worker->changes_tag) {
+    } else if(event.event == UHFCustomEventWorkerNoModule && tried) {
         uhf_show_message(
             uhf_app, &I_DolphinCry_49x54, "No Module", "Check wiring.\nTag may be\ndead", NULL);
-    } else if(event.event == UHFCustomEventWorkerNoModule) {
-        uhf_show_worker_error(uhf_app, event.event);
-    } else if(event.event == UHFCustomEventWorkerManyTags) {
-        uhf_show_message(
-            uhf_app, &I_WarningDolphinFlip_45x42, "Several Tags", "Move the\nothers away", NULL);
-    } else {
-        uhf_show_message(
-            uhf_app, &I_DolphinMad_66x47, "Not Killed", "Wrong tag\nor password", NULL);
+    } else if(!uhf_show_worker_error(uhf_app, event.event)) {
+        uhf_scene_kill_tag_show_fail(uhf_app);
     }
     return scene_manager_previous_scene(uhf_app->scene_manager);
 }
@@ -95,5 +111,11 @@ void uhf_scene_kill_tag_on_exit(void* ctx) {
     UHFApp* uhf_app = ctx;
     uhf_worker_stop(uhf_app->worker);
     uhf_blink_stop(uhf_app);
+    if(uhf_app->worker->changes_tag) {
+        // the user left in the middle
+        uhf_app->worker->changes_tag = false;
+        uhf_show_message(
+            uhf_app, &I_WarningDolphinFlip_45x42, "Stopped", "Tag may be\ndead", NULL);
+    }
     popup_reset(uhf_app->popup);
 }

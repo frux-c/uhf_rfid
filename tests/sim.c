@@ -31,8 +31,24 @@ uint32_t sim_random(uint32_t below) {
 
 // Time and threads
 
+// The module loses its power for a moment, and with that all that it was told
+static void reset_module(void) {
+    sim.resets_at = 0;
+    sim.was_reset = true;
+    sim.boots_at = now + 100;
+    sim.baudrate = 115200;
+    sim.region = WR_CHINA_900;
+    sim.power = 26;
+    sim.query_q = 4;
+    sim.hopping = true;
+    sim.mask_bits = 0;
+    sim.mask_tid = sim.by_flag = sim.only_flagged = sim.polling = false;
+    furi_stream_buffer_reset(&stream);
+}
+
 static void pass_time(uint32_t ms) {
     now += ms;
+    if(sim.resets_at && now >= sim.resets_at) reset_module();
     if(running && (now >= stop_at || (sim_watch && sim_watch(running)))) {
         uhf_worker_change_state(running, UHFWorkerStateStop);
     }
@@ -232,7 +248,7 @@ static SimTag* selected_tag(void) {
     SimTag* last = NULL;
     for(size_t i = 0; i < sim.tag_count; i++) {
         SimTag* tag = &sim.tags[i];
-        if(in_range(tag) && is_flagged(tag)) {
+        if(answers_poll(tag)) {
             last = tag;
             if(!skip--) break;
         }
@@ -242,7 +258,7 @@ static SimTag* selected_tag(void) {
 
 // The tag that a command gets through to, or NULL after replying with an error
 static SimTag* reach_tag(uint8_t error) {
-    assert(sim.by_flag && sim.only_flagged); // any tag could answer otherwise
+    assert((sim.by_flag && sim.only_flagged) || sim.was_reset); // any tag could answer otherwise
     SimTag* tag = selected_tag();
     if(!tag || !powered(tag)) {
         reply_error(error, NULL, NO_ANSWER_MS(sim.query_q));
@@ -276,7 +292,8 @@ static bool check_password(SimTag* tag, const uint8_t* cmd, bool* open) {
     // without a password, a tag is open to everyone
     *open = !memcmp(cmd + 5, pwd, 4);
     if(!memcmp(cmd + 5, none, 4)) return true;
-    const uint8_t denials = tag->garbled / 4 + tag->stray_denials;
+    const uint8_t denials =
+        tag->garbled / 4 + tag->stray_denials + (cmd[2] == 0x49 ? tag->write_denials : 0);
     if(!memcmp(cmd + 5, pwd, 4) && (!denials || sim_random(100) >= denials)) return true;
     reply_error(0x16, tag, ANSWER_MS);
     return false;
@@ -473,6 +490,10 @@ static void kill_tag(const uint8_t* cmd) {
     SimTag* tag = reach_tag(0x12);
     if(!tag) return;
     tag->kill_tries++;
+    if(tag->unheard && sim_random(100) < tag->unheard) {
+        reply_error(0x12, NULL, ANSWER_MS);
+        return;
+    }
     const uint8_t* pwd = uhf_tag_get_kill_pwd(&tag->tag);
     if(!pwd || !memcmp(pwd, none, 4)) {
         reply_error(0xD0, tag, ANSWER_MS); // can't be killed

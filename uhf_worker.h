@@ -52,6 +52,15 @@ typedef enum {
     UHFWritableUnheard, // no answer to any write
 } UHFWritable;
 
+// Why a tag that still answers wasn't killed
+typedef enum {
+    UHFKillUnsure, // wrong password, or too little power
+    UHFKillTooWeak, // the password is right
+    UHFKillWrongPassword,
+    UHFKillNoPassword, // so it can't be killed
+    UHFKillRefused,
+} UHFKillFail;
+
 #define UHF_CHECK_BANKS 4 // EPC, TID, User, RFU
 #define UHF_CHECK_STEPS 4 // for each of them
 
@@ -107,16 +116,19 @@ typedef struct UHFWorker {
     } user_hints[4];
     uint32_t access_pwd; // tried on every tag, 0 for none
     uint8_t denials; // times in a row the current tag denied it
+    uint8_t pwd_checks; // times that it took the password after all
     uint8_t tried_pwds; // those that the tag may have after a write that was cut off, too
     bool tag_locked; // the last read needed a password that it didn't have
     // WriteMasks of the last write
     uint8_t written; // banks that now hold the new data
     uint8_t refused; // banks that the tag didn't take
     uint8_t too_big; // those of them that it has no room for
+    uint8_t unheard; // those of them where it gave no answer to any write
     uint16_t written_pc; // what the tag shows after a write, 0 if that isn't known
     UHFEpc written_epc; // its EPC, with the PC that it should have
     bool needs_pwd; // another password may get the refused ones written
     uint32_t kill_pwd;
+    UHFKillFail kill_fail;
     M100LockAction lock_action;
     uint8_t lock_banks; // WriteMasks
     uint8_t lock_tried; // WriteMasks of banks that may have another lock now, until the user knows

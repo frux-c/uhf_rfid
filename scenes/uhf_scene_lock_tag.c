@@ -51,6 +51,15 @@ static void uhf_scene_lock_tag_show_done(UHFApp* uhf_app) {
         NULL);
 }
 
+// Banks may be locked though not all went well, and then the tag may not show its password any more
+static void uhf_scene_lock_tag_show_password(UHFApp* uhf_app) {
+    const UHFWorker* worker = uhf_app->worker;
+    if(worker->lock_action != M100LockWithPassword || !worker->lock_pwd) return;
+    char text[24];
+    snprintf(text, sizeof(text), "To unlock it:\n%08lX", worker->lock_pwd);
+    uhf_show_message(uhf_app, &I_WarningDolphinFlip_45x42, "Password", text, NULL);
+}
+
 static void uhf_scene_lock_tag_show_error(UHFApp* uhf_app, uint32_t event) {
     if(event == UHFCustomEventWorkerNoPassword) {
         uhf_show_message(
@@ -69,6 +78,7 @@ static void uhf_scene_lock_tag_show_error(UHFApp* uhf_app, uint32_t event) {
             furi_string_get_cstr(text),
             NULL);
         furi_string_free(text);
+        if(uhf_app->worker->written) uhf_scene_lock_tag_show_password(uhf_app);
     }
 }
 
@@ -148,6 +158,7 @@ void uhf_scene_lock_tag_on_exit(void* ctx) {
         uhf_show_message(
             uhf_app, &I_WarningDolphinFlip_45x42, "Stopped", furi_string_get_cstr(text), NULL);
         furi_string_free(text);
+        uhf_scene_lock_tag_show_password(uhf_app);
     }
     popup_reset(uhf_app->popup);
 }

@@ -2582,6 +2582,230 @@ static void test_write_silent_umi(void) {
     }
 }
 
+// Other random numbers for each of several runs
+static void sim_start(size_t run) {
+    sim_reset();
+    for(size_t i = 0; i < run; i++)
+        sim_random(2);
+}
+
+// For a Higgs 3 there is no need to find that out by trying
+static void test_higgs3_is_known(void) {
+    static const char* const higgs3 = "E200 3412 013A F800 0C32 6267";
+    for(size_t on = 0; on < 2; on++) {
+        sim_start(on);
+        SimTag* tag = sim_add_tag(EPC_A, higgs3, on ? "1234 5678" : "0000 5678", RFU);
+        tag->umi_word = 0x1F00;
+        tag->umi_silent = true;
+        const uint16_t shown = on ? 0x3400 : 0x3000;
+        sim_set_pc(tag, shown);
+        UHFWorker* worker = writing_worker(EPC_B);
+        uhf_tag_set_epc_pc(worker->uhf_tag_wrapper->uhf_tag, shown ^ UHF_PC_UMI);
+        CHECK(sim_run(worker, UHFWorkerStateWriteSingle, 20000) == UHFWorkerEventSuccess);
+        CHECK(HAS_EPC(&tag->tag, EPC_B) && tag->tag.epc.pc == shown);
+        CHECK(sim_run_time() < 1500);
+        CHECK(switch_pc(worker, ~shown & UHF_PC_UMI) == UHFWorkerEventSuccess);
+        CHECK(tag->tag.epc.pc == (shown ^ UHF_PC_UMI));
+        CHECK(sim_run_time() < 1600);
+        sim_worker_free(worker);
+    }
+    // another chip with a copy of its TID
+    sim_start(0);
+    SimTag* tag = sim_add_tag(EPC_A, higgs3, "", RFU);
+    tag->keeps_umi = true;
+    UHFWorker* worker = switching_worker(tag);
+    CHECK(switch_pc(worker, UHF_PC_UMI) == UHFWorkerEventSuccess && tag->tag.epc.pc == 0x3400);
+    sim_worker_free(worker);
+}
+
+// A tag that can be read, but never answers a write, doesn't keep the user waiting forever
+static void test_write_unheard(void) {
+    for(size_t by_epc = 0; by_epc < 2; by_epc++) {
+        sim_start(by_epc);
+        SimTag* tag = sim_add_tag(EPC_A, by_epc ? "E280 1160 6000" : TID_A, "0000 5678", RFU);
+        tag->unheard = 100;
+        UHFWorker* worker = writing_worker(EPC_B);
+        set_bank(&worker->uhf_tag_wrapper->uhf_tag->user, "1234 5678");
+        m100_enable_write_mask(worker->module, WRITE_USER);
+        CHECK(sim_run(worker, UHFWorkerStateWriteSingle, 120000) == UHFWorkerEventFail);
+        CHECK(worker->refused == (WRITE_EPC | WRITE_USER) && worker->unheard == worker->refused);
+        CHECK(!worker->written && !worker->needs_pwd && !tag->changes);
+        CHECK(sim_run_time() < 20000);
+        check_module_restored(worker, 26);
+        sim_worker_free(worker);
+    }
+    // the other banks still get written
+    sim_start(0);
+    SimTag* tag = sim_add_tag(EPC_A, TID_A, "0000 5678", RFU);
+    tag->locks = 0x003;
+    tag->shy = 100;
+    UHFWorker* worker = writing_worker(EPC_B);
+    set_bank(&worker->uhf_tag_wrapper->uhf_tag->user, "1234 5678");
+    m100_enable_write_mask(worker->module, WRITE_USER);
+    CHECK(sim_run(worker, UHFWorkerStateWriteSingle, 120000) == UHFWorkerEventFail);
+    CHECK(worker->refused == WRITE_USER && worker->unheard == WRITE_USER);
+    CHECK(worker->written == WRITE_EPC && HAS_EPC(&tag->tag, EPC_B));
+    sim_worker_free(worker);
+    // passwords that can't be read either are locked
+    sim_start(0);
+    tag = sim_add_tag(EPC_A, TID_A, "", "0000 0000 1122 3344");
+    tag->locks = 0x280;
+    tag->shy = 100;
+    worker = writing_worker(EPC_A);
+    set_bank(&worker->uhf_tag_wrapper->uhf_tag->rfu, "0000 0000 5566 7788");
+    m100_disable_write_mask(worker->module, WRITE_EPC);
+    m100_enable_write_mask(worker->module, WRITE_RFU);
+    CHECK(sim_run(worker, UHFWorkerStateWriteSingle, 120000) == UHFWorkerEventLocked);
+    CHECK(worker->refused == WRITE_RFU && !worker->unheard);
+    sim_worker_free(worker);
+}
+
+// Few writes get through, but that isn't never
+static void test_write_rarely_heard(void) {
+    for(size_t i = 0; i < 60; i++) {
+        sim_start(i);
+        SimTag* tag = sim_add_tag(EPC_A, TID_A, "0000 5678", RFU);
+        tag->unheard = 80;
+        tag->umi_silent = i % 2;
+        tag->umi_word = 0x1F00;
+        UHFWorker* worker = writing_worker(EPC_B);
+        set_bank(&worker->uhf_tag_wrapper->uhf_tag->user, "1234 5678");
+        m100_enable_write_mask(worker->module, WRITE_USER);
+        CHECK(sim_run(worker, UHFWorkerStateWriteSingle, 120000) == UHFWorkerEventSuccess);
+        CHECK(HAS_EPC(&tag->tag, EPC_B) && has_bank(tag->tag.user.data, 4, "1234 5678"));
+        sim_worker_free(worker);
+    }
+}
+
+// A module that loses its power for a moment forgets which tag was meant. Then no other tag may
+// get what was for that one.
+static void test_power_dip(void) {
+    static const UHFWorkerState states[] = {
+        UHFWorkerStateLockTag,
+        UHFWorkerStateWriteSingle,
+        UHFWorkerStateCheckWritable,
+        UHFWorkerStateSwitchPc,
+        UHFWorkerStateKillTag,
+    };
+    for(size_t i = 0; i < 100 * COUNT_OF(states); i++) {
+        const UHFWorkerState state = states[i % COUNT_OF(states)];
+        sim_start(i);
+        SimTag* tag = sim_add_tag(EPC_A, TID_A, "0000 5678", "0102 0304 1122 3344");
+        SimTag* other = sim_add_tag(EPC_C, TID_C, "0000 9999", "0102 0304 1122 3344");
+        tag->umi_word = other->umi_word = 0x1F00;
+        tag->lock_silent = other->lock_silent = i % 2;
+        other->rssi = -75;
+        const UHFTag other_before = other->tag;
+        UHFWorker* worker = switching_worker(tag);
+        worker->wanted_umi = UHF_PC_UMI;
+        worker->lock_banks = WRITE_EPC | WRITE_USER | WRITE_RFU;
+        worker->lock_action = M100LockWithPassword;
+        worker->kill_pwd = 0x01020304;
+        if(state == UHFWorkerStateWriteSingle) {
+            uhf_tag_set_epc(
+                worker->uhf_tag_wrapper->uhf_tag, (const uint8_t[]){1, 2, 3, 4, 5, 6}, 6);
+            uhf_tag_set_epc_pc(worker->uhf_tag_wrapper->uhf_tag, 0x1800);
+            set_bank(&worker->uhf_tag_wrapper->uhf_tag->user, "0000 1234");
+            m100_enable_write_mask(worker->module, WRITE_USER);
+        }
+        sim.resets_at = furi_get_tick() + 10 + i / COUNT_OF(states) * 17;
+        const UHFWorkerEvent event = sim_run(worker, state, 60000);
+        // without an answer, the kill may have worked
+        CHECK(
+            event == UHFWorkerEventSuccess ||
+            (state == UHFWorkerStateKillTag && event == UHFWorkerEventNoAnswer && tag->absent));
+        CHECK(!memcmp(&other->tag, &other_before, sizeof(other_before)));
+        CHECK(!other->locks && !other->lock_tries && !other->writes && !other->kill_tries);
+        if(state == UHFWorkerStateLockTag) CHECK(tag->locks == (0x280 | 0x020 | 0x002));
+        sim_worker_free(worker);
+    }
+}
+
+// A bad signal looks like a wrong password now and then. That doesn't make the right one wrong.
+static void test_stray_denials(void) {
+    for(size_t i = 0; i < 60; i++) {
+        sim_start(i);
+        SimTag* tag = sim_add_tag(EPC_A, TID_A, "0000 5678", "0102 0304 1122 3344");
+        tag->locks = 0x280 | 0x020 | 0x002;
+        tag->unheard = 70;
+        tag->stray_denials = 10;
+        tag->write_denials = 50;
+        UHFWorker* worker = writing_worker(EPC_B);
+        worker->access_pwd = 0x11223344;
+        set_bank(&worker->uhf_tag_wrapper->uhf_tag->user, "1234 5678");
+        m100_enable_write_mask(worker->module, WRITE_USER);
+        CHECK(sim_run(worker, UHFWorkerStateWriteSingle, 120000) == UHFWorkerEventSuccess);
+        CHECK(HAS_EPC(&tag->tag, EPC_B) && has_bank(tag->tag.user.data, 4, "1234 5678"));
+        uhf_tag_wrapper_set_tag(worker->uhf_tag_wrapper, uhf_tag_alloc());
+        *worker->uhf_tag_wrapper->uhf_tag = tag->tag;
+        CHECK(sim_run(worker, UHFWorkerStateCheckWritable, 120000) == UHFWorkerEventSuccess);
+        CHECK(worker->writable[0] == UHFWritableWithPassword);
+        CHECK(worker->writable[2] == UHFWritableWithPassword);
+        sim_worker_free(worker);
+    }
+}
+
+// The reason why a tag wasn't killed
+static void test_kill_fail(void) {
+    static const struct {
+        const char* rfu;
+        uint16_t locks;
+        uint8_t unheard;
+        UHFKillFail fail;
+        bool tries; // whether a kill is sent
+    } cases[] = {
+        {"0102 0304", 0, 100, UHFKillTooWeak, true},
+        {"0102 0305", 0, 0, UHFKillWrongPassword, false},
+        {"0000 0000", 0, 0, UHFKillNoPassword, false},
+        {"0102 0305 1122 3344", 0x200, 0, UHFKillUnsure, true}, // it can't be read
+        {"0000 0000 1122 3344", 0x200, 0, UHFKillRefused, true},
+    };
+    for(size_t i = 0; i < COUNT_OF(cases); i++) {
+        sim_start(0);
+        SimTag* tag = sim_add_tag(EPC_A, TID_A, "", cases[i].rfu);
+        tag->locks = cases[i].locks;
+        tag->unheard = cases[i].unheard;
+        UHFWorker* worker = reading_worker(tag);
+        worker->kill_pwd = 0x01020304;
+        CHECK(sim_run(worker, UHFWorkerStateKillTag, 60000) == UHFWorkerEventFail);
+        CHECK(worker->kill_fail == cases[i].fail);
+        CHECK(!tag->absent && !tag->kill_tries == !cases[i].tries);
+        CHECK(worker->changes_tag == cases[i].tries);
+        sim_worker_free(worker);
+    }
+    // with the right password it goes on for longer
+    for(size_t i = 0; i < 40; i++) {
+        sim_start(i);
+        SimTag* tag = sim_add_tag(EPC_A, TID_A, "", "0102 0304");
+        tag->unheard = 95;
+        UHFWorker* worker = reading_worker(tag);
+        worker->kill_pwd = 0x01020304;
+        CHECK(sim_run(worker, UHFWorkerStateKillTag, 60000) == UHFWorkerEventSuccess);
+        sim_worker_free(worker);
+    }
+}
+
+// Near the antenna only a few channels can write, and not every time
+static void test_temperature_weak(void) {
+    char user[5 * 32 + 1] = "BEEF";
+    for(size_t i = 1; i < 32; i++) {
+        strcat(user, i == 29 ? " 114C" : i == 30 ? " 4FD4" : i == 31 ? " 165B" : " 0000");
+    }
+    for(size_t i = 0; i < 42; i++) {
+        sim_start(i);
+        SimTag* tag = sim_add_tag(EPC_A, "E281 9001 0000", user, "0000 0000 0000 0000");
+        tag->sensor_code = 453;
+        tag->unheard = 50;
+        tag->first_write_channel = 15;
+        if(i >= 40) tag->locks = 0x003; // it can't be done without writing
+        UHFWorker* worker = reading_worker(tag);
+        const UHFWorkerEvent event = sim_run(worker, UHFWorkerStateReadTemperature, 60000);
+        CHECK(event == (i < 40 ? UHFWorkerEventSuccess : UHFWorkerEventFail));
+        if(i < 40) CHECK(worker->temperature == 263);
+        sim_worker_free(worker);
+    }
+}
+
 // New User data can change the PC of a tag that keeps its EPC, too
 static void test_user_changes_pc(void) {
     for(size_t on = 0; on < 2; on++) {
@@ -3171,6 +3395,13 @@ int main(void) {
         TEST(stray_errors),
         TEST(stray_inventory),
         TEST(unreadable_neighbors),
+        TEST(higgs3_is_known),
+        TEST(write_unheard),
+        TEST(write_rarely_heard),
+        TEST(power_dip),
+        TEST(stray_denials),
+        TEST(kill_fail),
+        TEST(temperature_weak),
         TEST(unplugged),
         TEST(unplugged_back),
         TEST(plugged_in_again),

@@ -21,6 +21,8 @@ const char* uhf_tag_chip_model(uint16_t mdid, uint16_t tmn);
 /** Kiloway chips that light an LED when word 4 of the RFU bank is read. */
 bool uhf_tag_chip_has_led(const UHFTagChip* chip);
 
+/** A Higgs 3. It ignores a PC with another UMI bit than the one it works out from its User bank. */
+bool uhf_tag_chip_is_higgs3(const UHFBank* tid);
 /** Chips by the maker of the NMV2D, which has a temperature sensor. */
 bool uhf_tag_chip_has_temperature(const UHFTagChip* chip);
 
