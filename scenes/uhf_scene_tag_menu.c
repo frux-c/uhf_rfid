@@ -27,7 +27,11 @@ void uhf_scene_tag_menu_on_enter(void* ctx) {
             uhf_scene_tag_menu_submenu_callback,
             uhf_app);
         submenu_add_item(
-            submenu, "Lock Tag", UHFTagMenuLock, uhf_scene_tag_menu_submenu_callback, uhf_app);
+            submenu,
+            "Lock / Unlock Tag",
+            UHFTagMenuLock,
+            uhf_scene_tag_menu_submenu_callback,
+            uhf_app);
         submenu_add_item(
             submenu, "Kill Tag", UHFTagMenuKill, uhf_scene_tag_menu_submenu_callback, uhf_app);
     }
