@@ -307,6 +307,9 @@ static size_t get_bank(SimTag* tag, uint8_t bank, uint8_t* out) {
     memset(out, 0, 4 + UHF_BANK_MAX_BYTES);
     if(bank != EPCBank) {
         memcpy(out, data->data, data->size);
+        if(bank == UserBank && tag->epc_takes_user && epc->size > 12) {
+            return 64 - (epc->size - 12 + 7) / 8 * 8;
+        }
         return data->size;
     }
     out[0] = epc->crc >> 8;
@@ -398,13 +401,22 @@ static void write_memory(const uint8_t* cmd) {
     assert(size <= 64 + (bank == EPCBank ? 4 : 0)); // 32 words, as the manual says
     SimTag* tag = reach_tag(0x10);
     if(!tag) return;
-    if(tag->unheard && sim_random(100) < tag->unheard) {
+    if(tag->deaf || (tag->unheard && sim_random(100) < tag->unheard)) {
         reply_error(0x10, NULL, ANSWER_MS);
         return;
     }
     uint8_t memory[4 + UHF_BANK_MAX_BYTES];
     size_t memory_size = get_bank(tag, bank, memory);
-    if(bank == EPCBank) memory_size = 4 + 12; // these tags have room for 96 bits
+    // these tags have room for 96 bits
+    if(bank == EPCBank) memory_size = 4 + (tag->epc_takes_user ? 60 : 12);
+    if(tag->max_write_words && size > tag->max_write_words * 2u) {
+        reply_error(0x10, NULL, ANSWER_MS); // not enough power for that long
+        return;
+    }
+    if(bank == EPCBank && !address && tag->checks_crc && memcmp(memory, cmd + 14, 2)) {
+        reply_error(sim_random(3) ? 0x10 : 0xB3, tag, ANSWER_MS);
+        return;
+    }
     bool open;
     if(!check_password(tag, cmd, &open)) return;
     if(sim.power < tag->weak_below || sim.channel < tag->first_write_channel) {
@@ -440,29 +452,37 @@ static void write_memory(const uint8_t* cmd) {
     }
     tag->writes++;
     if(memcmp(memory + address, cmd + 14, size)) tag->changes++;
-    if(bank == EPCBank && address) {
-        assert(address == 2 && size == 2); // the PC, only for a check
+    if(bank == EPCBank && address && size == 2 && tag->tag.epc.size &&
+       cmd[14] >> 3 == tag->tag.epc.size / 2) {
+        // the PC, only for a check
         write_pc(tag, cmd[14] << 8 | cmd[15]);
         assert(tag->tag.epc.pc >> 11 == tag->tag.epc.size / 2);
     } else if(bank == EPCBank && !tag->epc_ignores_writes) {
-        assert(address == 0);
+        assert(address <= 2);
+        const uint8_t* new = cmd + 16 - address; // the PC and the EPC
+        size += address;
         UHFEpc* epc = &tag->tag.epc;
         if(tag->dies_after) {
             // PC first, then the EPC
-            epc->pc = cmd[16] << 8 | cmd[17];
+            epc->pc = new[0] << 8 | new[1];
             epc->size = (epc->pc >> 11) * 2;
-            memcpy(epc->data, cmd + 18, MIN((size_t)tag->dies_after * 2, size - 4));
-            memory[2] = cmd[16];
-            memory[3] = cmd[17];
+            memcpy(epc->data, new + 2, MIN((size_t)tag->dies_after * 2, size - 4));
+            memory[2] = new[0];
+            memory[3] = new[1];
             memcpy(memory + 4, epc->data, epc->size);
             epc->crc = crc16_genibus(memory + 2, 2 + epc->size);
+            if(tag->dies_always) tag->deaf = true;
             tag->dies_after = 0;
             reply_error(0x10, NULL, ANSWER_MS);
             return;
         }
-        epc->size = (cmd[16] >> 3) * 2;
-        memcpy(epc->data, cmd + 18, size - 4);
-        write_pc(tag, cmd[16] << 8 | cmd[17]);
+        epc->size = (new[0] >> 3) * 2;
+        memcpy(epc->data, new + 2, size - 4);
+        write_pc(tag, new[0] << 8 | new[1]);
+        // what it has no room for goes to the end of the User bank
+        for(size_t i = 12; tag->epc_takes_user && i < epc->size; i++) {
+            tag->tag.user.data[63 - (i - 12)] = epc->data[i];
+        }
     } else if(bank == UserBank && tag->user_ends_early && address >= 64) {
     } else if(bank != EPCBank && !(bank == TIDBank && tag->tid_ignores_writes)) {
         UHFBank* data = bank == TIDBank  ? &tag->tag.tid :

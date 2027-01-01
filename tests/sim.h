@@ -34,6 +34,11 @@ typedef struct {
     uint8_t shy; // percent of its refusals that nobody hears
     uint8_t stray_denials; // percent of the commands where it denies the right password
     uint8_t write_denials; // the same for writes only, which take more power
+    uint8_t max_write_words; // of one write; longer ones get no answer
+    bool checks_crc; // refuses a write to the EPC bank with another CRC than it has (Higgs 3)
+    bool epc_takes_user; // an EPC of more than 96 bits goes to the end of the User bank (Higgs 3)
+    bool dies_always; // after dies_after it takes no more writes
+    bool deaf; // to writes
     bool accepts_same; // says yes to writes of what is there already, even if locked
     bool kill_reply_lost;
     uint16_t min_write_power; // says no to writes below that

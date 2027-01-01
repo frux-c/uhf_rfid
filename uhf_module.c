@@ -94,6 +94,7 @@ bool m100_is_lost(const M100Module* module) {
 }
 
 static bool m100_restore(M100Module* module);
+static bool m100_find_baudrate(M100Module* module);
 static bool m100_send_hopping(M100Module* module, bool hopping);
 
 // Whether a command is for tags. Which of them hear it depends on what the module was told before.
@@ -110,6 +111,9 @@ static M100ResponseType
     UHFUart* uart = module->uart;
     if(module->may_have_reset && m100_is_for_tags(cmd[2]) && !m100_restore(module)) {
         return M100EmptyResponse;
+    }
+    if(module->unheard && uart->baudrate == UHF_FAST_BAUDRATE && !module->finds_baudrate) {
+        m100_find_baudrate(module);
     }
     const bool answer_is_vague = cmd[2] == CMD_READ_LABEL_DATA_STORAGE_AREA.cmd[2] ||
                                  cmd[2] == CMD_LOCK_LABEL_DATA_STORE.cmd[2];
@@ -318,6 +322,25 @@ bool m100_set_query_q(M100Module* module, uint8_t q) {
     return true;
 }
 
+// See if the module still uses the fast baud rate. After a reset it is at the default one, once it has
+// started again. Returns whether it answers.
+static bool m100_find_baudrate(M100Module* module) {
+    const uint16_t power = module->transmitting_power;
+    module->finds_baudrate = true;
+    bool found = m100_get_transmitting_power(module);
+    if(!found) {
+        uhf_uart_set_baudrate(module->uart, UHF_UART_DEFAULT_BAUDRATE);
+        found = m100_get_transmitting_power(module);
+        if(!found || !m100_set_baudrate(module, UHF_FAST_BAUDRATE)) {
+            uhf_uart_set_baudrate(module->uart, UHF_FAST_BAUDRATE); // look again next time
+        }
+    }
+    module->finds_baudrate = false;
+    module->transmitting_power = power;
+    module->may_have_reset = true;
+    return found;
+}
+
 // A module that loses its power for a moment goes back to its defaults, and any tag would take what
 // is for the selected one. All that shows is a command without an answer, so after one of those tell
 // it everything again. Returns false if that didn't work, then the next command tries it once more.
@@ -326,6 +349,7 @@ static bool m100_restore(M100Module* module) {
     const bool region_known = module->region_known;
     const uint16_t power = module->transmitting_power;
     const uint8_t channel = module->channel, q = module->query_q;
+    if(module->uart->baudrate == UHF_FAST_BAUDRATE && !m100_find_baudrate(module)) return false;
     module->may_have_reset = false; // true again if any of these gets no answer
     // what isn't known is up to the caller, as always
     if(region_known) m100_set_working_region(module, region);
@@ -625,12 +649,11 @@ M100ResponseType m100_write_label_data_storage(
     uint16_t word_limit,
     uint16_t pc_flip) {
     if(bank == EPCBank) {
-        // CRC word, PC word, then EPC
         const UHFEpc* epc = &saved_tag->epc;
-        const uint16_t crc = uhf_tag_get_epc_crc(selected_tag), pc = epc->pc ^ pc_flip;
-        uint8_t data[4 + UHF_EPC_MAX_BYTES] = {crc >> 8, crc & 0xFF, pc >> 8, pc & 0xFF};
-        memcpy(data + 4, epc->data, epc->size);
-        return m100_write_words(module, selected_tag, bank, source_address, data, 4 + epc->size);
+        const uint16_t pc = epc->pc ^ pc_flip;
+        uint8_t data[2 + UHF_EPC_MAX_BYTES] = {pc >> 8, pc & 0xFF};
+        memcpy(data + 2, epc->data, epc->size);
+        return m100_write_words(module, selected_tag, bank, 1, data, 2 + epc->size);
     }
     const UHFBank* data = uhf_tag_get_bank(saved_tag, bank);
     size_t end = data->size;
@@ -708,12 +731,16 @@ static void m100_send_baudrate(M100Module* module, uint32_t baudrate) {
 
 bool m100_set_baudrate(M100Module* module, uint32_t baudrate) {
     const uint32_t old_baudrate = module->uart->baudrate;
+    const bool finds_baudrate = module->finds_baudrate;
+    module->finds_baudrate = true;
     m100_send_baudrate(module, baudrate);
-    for(size_t i = 0; i < M100_REPLY_TRIES; i++) {
-        if(m100_get_transmitting_power(module)) return true;
+    bool done = false;
+    for(size_t i = 0; i < M100_REPLY_TRIES && !done; i++) {
+        done = m100_get_transmitting_power(module);
     }
-    uhf_uart_set_baudrate(module->uart, old_baudrate);
-    return false;
+    module->finds_baudrate = finds_baudrate;
+    if(!done) uhf_uart_set_baudrate(module->uart, old_baudrate);
+    return done;
 }
 
 uint32_t m100_get_baudrate(M100Module* module) {

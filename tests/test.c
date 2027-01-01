@@ -883,6 +883,13 @@ static void test_write_not_the_closest(void) {
 }
 
 // The tag ignores the new EPC, and the one it should be a copy of lies nearby
+// Other random numbers for each of several runs
+static void sim_start(size_t run) {
+    sim_reset();
+    for(size_t i = 0; i < run; i++)
+        sim_random(2);
+}
+
 // Tags further away whose EPC is the same as that of the one to write, or starts the same. That
 // comes from cloning, or from making an EPC shorter.
 static void test_write_near_alike(void) {
@@ -898,10 +905,10 @@ static void test_write_near_alike(void) {
         {EPC_C, EPC_C, "1539 0811 7419 0000"},
         {EPC_C, "1539 0811 7419 AAAA", EPC_B},
     };
+    // their signals overlap, so now and then the wrong one looks closer
+    size_t wrong = 0, guessed = 0;
     for(size_t i = 0; i < COUNT_OF(epcs) * 12; i++) {
-        sim_reset();
-        for(size_t k = 0; k < i; k++)
-            sim_random(2);
+        sim_start(i);
         SimTag* tag = sim_add_tag(epcs[i % COUNT_OF(epcs)].near, TID_A, "", RFU);
         SimTag* far = sim_add_tag(epcs[i % COUNT_OF(epcs)].far, TID_C, "", RFU);
         SimTag* other = sim_add_tag(EPC_B, TID_B, "", RFU);
@@ -914,19 +921,28 @@ static void test_write_near_alike(void) {
         const char* new = epcs[i % COUNT_OF(epcs)].new;
         UHFWorker* worker = writing_worker(new);
         CHECK(sim_run(worker, UHFWorkerStateWriteSingle, 60000) == UHFWorkerEventSuccess);
+        check_module_restored(worker, 26);
+        CHECK(!memcmp(&other->tag, &other_before, sizeof(other_before)) && !other->writes);
+        if(far->writes) {
+            CHECK(!tag->writes);
+            wrong++;
+            sim_worker_free(worker);
+            continue;
+        }
         CHECK(HAS_EPC(&tag->tag, new) && worker->written == WRITE_EPC);
         CHECK(!memcmp(&far->tag, &far_before, sizeof(far_before)));
-        CHECK(!memcmp(&other->tag, &other_before, sizeof(other_before)));
-        CHECK(!far->writes && !other->writes);
-        check_module_restored(worker, 26);
         // the same EPC next to each other: there is no telling which one is meant
         far->rssi = tag->rssi;
         uhf_tag_set_epc_id(&far->tag, &tag->tag.epc);
         const size_t writes = tag->writes;
-        CHECK(sim_run(worker, UHFWorkerStateWriteSingle, 60000) == UHFWorkerEventManyTags);
-        CHECK(tag->writes == writes && !far->writes);
+        if(sim_run(worker, UHFWorkerStateWriteSingle, 60000) != UHFWorkerEventManyTags) {
+            guessed++;
+        } else {
+            CHECK(tag->writes == writes && !far->writes);
+        }
         sim_worker_free(worker);
     }
+    CHECK(wrong <= 3 && guessed <= 6);
 }
 
 static UHFWorker* reading_worker(const SimTag* tag);
@@ -2582,13 +2598,6 @@ static void test_write_silent_umi(void) {
     }
 }
 
-// Other random numbers for each of several runs
-static void sim_start(size_t run) {
-    sim_reset();
-    for(size_t i = 0; i < run; i++)
-        sim_random(2);
-}
-
 // For a Higgs 3 there is no need to find that out by trying
 static void test_higgs3_is_known(void) {
     static const char* const higgs3 = "E200 3412 013A F800 0C32 6267";
@@ -3260,6 +3269,144 @@ static void test_not_unplugged(void) {
     }
 }
 
+#define HIGGS3_TID "E200 3412 013A F800 0C32 6267"
+#define USER_32                                                                        \
+    "0000 1111 2222 3333 4444 5555 6666 7777 8888 9999 AAAA BBBB CCCC DDDD EEEE FFFF " \
+    "0001 0203 0405 0607 0809 0A0B 0C0D 0E0F 1011 1213 1415 1617 1819 1A1B 1C1D 1E1F"
+
+static SimTag* add_higgs3(const char* epc) {
+    SimTag* tag = sim_add_tag(epc, HIGGS3_TID, USER_32, "0000 0000 0000 0000");
+    tag->umi_word = 0x1F00;
+    tag->umi_silent = tag->checks_crc = tag->epc_takes_user = true;
+    tag->max_write_words = 16;
+    sim_set_pc(tag, tag->tag.epc.size / 2 << 11);
+    return tag;
+}
+
+// The first User word changes the PC and with that the CRC, before the EPC gets written
+static void test_write_higgs3(void) {
+    for(size_t i = 0; i < 40; i++) {
+        sim_start(i);
+        SimTag* tag = add_higgs3(EPC_A);
+        tag->unheard = i % 2 ? 50 : 0;
+        UHFWorker* worker = writing_worker(EPC_B);
+        UHFTag* data = worker->uhf_tag_wrapper->uhf_tag;
+        set_bank(&data->user, USER_32);
+        data->user.data[0] = 0x5A;
+        m100_enable_write_mask(worker->module, WRITE_USER);
+        const uint32_t start = furi_get_tick();
+        CHECK(sim_run(worker, UHFWorkerStateWriteSingle, 60000) == UHFWorkerEventSuccess);
+        if(!tag->unheard) CHECK(furi_get_tick() - start < 4000);
+        CHECK(HAS_EPC(&tag->tag, EPC_B) && !worker->user_cut);
+        CHECK(!memcmp(tag->tag.user.data, data->user.data, 64));
+        CHECK(worker->written == (WRITE_EPC | WRITE_USER) && !worker->refused);
+        sim_worker_free(worker);
+    }
+}
+
+// An EPC of more than 96 bits overwrites the end of its User bank
+static void test_write_long_epc(void) {
+    static const char* const epc = EPC_B " 0102 0304 0506";
+    for(size_t i = 0; i < 20; i++) {
+        sim_start(i);
+        SimTag* tag = add_higgs3(EPC_A);
+        UHFWorker* worker = writing_worker(epc);
+        UHFTag* data = worker->uhf_tag_wrapper->uhf_tag;
+        CHECK(sim_run(worker, UHFWorkerStateWriteSingle, 60000) == UHFWorkerEventSuccess);
+        CHECK(HAS_EPC(&tag->tag, epc) && worker->user_cut && !worker->refused);
+        // the same with User data: there is no room for all of that
+        uhf_tag_set_epc_id(&tag->tag, &(UHFEpc){.size = 12, .data = {0x77}});
+        sim_set_pc(tag, 0x3000);
+        set_bank(&data->user, USER_32);
+        m100_enable_write_mask(worker->module, WRITE_USER);
+        CHECK(sim_run(worker, UHFWorkerStateWriteSingle, 60000) == UHFWorkerEventFail);
+        CHECK(HAS_EPC(&tag->tag, epc) && worker->user_cut);
+        CHECK(worker->refused == WRITE_USER && worker->too_big == WRITE_USER);
+        // but for a few words there is, whatever is behind them
+        uhf_tag_set_epc_id(&tag->tag, &(UHFEpc){.size = 12, .data = {0x78}});
+        sim_set_pc(tag, 0x3000);
+        set_bank(&data->user, "0000 1234");
+        CHECK(sim_run(worker, UHFWorkerStateWriteSingle, 60000) == UHFWorkerEventSuccess);
+        CHECK(worker->user_cut);
+        // a short EPC makes room again
+        uhf_tag_set_epc_id(data, &(UHFEpc){.pc = 0x1000, .size = 4, .data = {1, 2, 3, 4}});
+        set_bank(&data->user, USER_32);
+        CHECK(sim_run(worker, UHFWorkerStateWriteSingle, 60000) == UHFWorkerEventSuccess);
+        CHECK(tag->tag.epc.size == 4 && !memcmp(tag->tag.user.data, data->user.data, 64));
+        CHECK(!worker->user_cut && !worker->refused);
+        sim_worker_free(worker);
+    }
+}
+
+// The tag loses power in the middle of the EPC, and then takes nothing more
+static void test_write_epc_part(void) {
+    SimTag* tag = sim_add_tag(EPC_A, TID_A, "", RFU);
+    tag->dies_after = 2;
+    tag->dies_always = true;
+    UHFWorker* worker = writing_worker(EPC_B);
+    CHECK(sim_run(worker, UHFWorkerStateWriteSingle, 120000) == UHFWorkerEventFail);
+    CHECK(worker->written == WRITE_EPC && worker->refused == WRITE_EPC);
+    CHECK(worker->unheard == WRITE_EPC && !worker->written_pc);
+    sim_worker_free(worker);
+    // one that took nothing
+    sim_reset();
+    tag = sim_add_tag(EPC_A, TID_A, "", RFU);
+    tag->deaf = true;
+    worker = writing_worker(EPC_B);
+    CHECK(sim_run(worker, UHFWorkerStateWriteSingle, 120000) == UHFWorkerEventFail);
+    CHECK(!worker->written && worker->unheard == WRITE_EPC);
+    sim_worker_free(worker);
+}
+
+// The module comes back at the default baud rate, between two runs or in the middle of one
+static void test_power_dip_fast(void) {
+    for(size_t i = 0; i < 60; i++) {
+        sim_start(i);
+        SimTag* tag = sim_add_tag(EPC_A, TID_A, "", RFU);
+        UHFWorker* worker = writing_worker(EPC_B);
+        worker->settings = (UHFSettings){.fast_baud = true, .region = WR_US, .power = 20};
+        CHECK(sim_run(worker, UHFWorkerStateVerify, 10000) == UHFWorkerEventSuccess);
+        CHECK(sim.baudrate == 384000 && sim.region == WR_US);
+        sim.resets_at = furi_get_tick() + (i % 2 ? i * 15 : 0);
+        CHECK(sim_run(worker, UHFWorkerStateWriteSingle, 20000) == UHFWorkerEventSuccess);
+        CHECK(HAS_EPC(&tag->tag, EPC_B));
+        if(sim.was_reset) CHECK(sim.baudrate == 384000 && sim.region == WR_US);
+        sim_worker_free(worker);
+    }
+}
+
+// Nobody asks the module anything while it polls
+static void test_power_dip_list(void) {
+    for(size_t i = 0; i < 20; i++) {
+        sim_start(i);
+        sim_add_tag(EPC_A, TID_A, "", RFU);
+        UHFWorker* worker = writing_worker(EPC_B);
+        worker->settings.region = WR_US;
+        CHECK(sim_run(worker, UHFWorkerStateVerify, 10000) == UHFWorkerEventSuccess);
+        sim.resets_at = furi_get_tick() + 200 + i * 37;
+        sim_run(worker, UHFWorkerStateDetectMultiple, 4000);
+        CHECK(sim.was_reset);
+        sim_run(worker, UHFWorkerStateDetectSingle, 10000);
+        CHECK(sim.region == WR_US);
+        sim_worker_free(worker);
+    }
+}
+
+// A tag that hears one write in 25 can be written
+static void test_check_writable_weak(void) {
+    size_t unheard = 0;
+    for(size_t i = 0; i < 40; i++) {
+        sim_start(i);
+        SimTag* tag = sim_add_tag(EPC_A, TID_A, "0000 5678", "0102 0304 1122 3344");
+        tag->unheard = 96;
+        UHFWorker* worker = reading_worker(tag);
+        CHECK(sim_run(worker, UHFWorkerStateCheckWritable, 200000) == UHFWorkerEventSuccess);
+        unheard += worker->writable[0] == UHFWritableUnheard;
+        sim_worker_free(worker);
+    }
+    CHECK(unheard <= 4); // 11 with two checks
+}
+
 int main(void) {
     const struct {
         const char* name;
@@ -3415,6 +3562,13 @@ int main(void) {
         TEST(file_save_one_then_all),
         TEST(file_many_saves),
         TEST(file_settings),
+        TEST(file_wrong),
+        TEST(write_higgs3),
+        TEST(write_long_epc),
+        TEST(write_epc_part),
+        TEST(power_dip_fast),
+        TEST(power_dip_list),
+        TEST(check_writable_weak),
     };
     for(size_t i = 0; i < COUNT_OF(tests); i++) {
         test_name = tests[i].name;

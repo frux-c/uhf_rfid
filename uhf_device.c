@@ -151,7 +151,7 @@ bool uhf_device_update_file(UHFDevice* dev, UHFTag* uhf_tag) {
 static bool uhf_device_load_rfu(FlipperFormat* file, UHFTag* uhf_tag) {
     uint32_t length;
     if(flipper_format_read_uint32(file, UHF_RFU_BANK_LENGTH_LABEL, &length, 1)) {
-        if(length > UHF_BANK_MAX_BYTES) return false;
+        if(length > UHF_BANK_MAX_BYTES || length % 2) return false;
         uhf_tag_set_rfu_size(uhf_tag, length);
         return flipper_format_read_hex(
             file, UHF_RFU_BANK_LABEL, uhf_tag_get_rfu(uhf_tag), uhf_tag_get_rfu_size(uhf_tag));
@@ -194,22 +194,25 @@ static bool
         uhf_tag_set_epc_crc(uhf_tag, (temp_arr2[0] << 8) + temp_arr2[1]);
         // read epc
         if(!flipper_format_read_uint32(file, UHF_EPC_BANK_LENGTH_LABEL, temp_arr, 1)) break;
-        if(temp_arr[0] > UHF_EPC_MAX_BYTES) break;
+        if(temp_arr[0] > UHF_EPC_MAX_BYTES || temp_arr[0] % 2) break;
         uhf_tag_set_epc_size(uhf_tag, temp_arr[0]);
+        // with another length in the PC, a tag would show a part of the EPC, or more than that
+        uhf_tag_set_epc_pc(
+            uhf_tag, temp_arr[0] / 2 << 11 | (uhf_tag_get_epc_pc(uhf_tag) & 0x07FF));
         if(!flipper_format_read_hex(
                file, UHF_EPC_BANK_LABEL, uhf_tag_get_epc(uhf_tag), uhf_tag_get_epc_size(uhf_tag)))
             break;
 
         // read tid
         if(!flipper_format_read_uint32(file, UHF_TID_BANK_LENGTH_LABEL, temp_arr, 1)) break;
-        if(temp_arr[0] > UHF_BANK_MAX_BYTES) break;
+        if(temp_arr[0] > UHF_BANK_MAX_BYTES || temp_arr[0] % 2) break;
         uhf_tag_set_tid_size(uhf_tag, temp_arr[0]);
         if(!flipper_format_read_hex(
                file, UHF_TID_BANK_LABEL, uhf_tag_get_tid(uhf_tag), uhf_tag_get_tid_size(uhf_tag)))
             break;
         // read user
         if(!flipper_format_read_uint32(file, UHF_USER_BANK_LENGTH_LABEL, temp_arr, 1)) break;
-        if(temp_arr[0] > UHF_BANK_MAX_BYTES) break;
+        if(temp_arr[0] > UHF_BANK_MAX_BYTES || temp_arr[0] % 2) break;
         uhf_tag_set_user_size(uhf_tag, temp_arr[0]);
         if(!flipper_format_read_hex(
                file,
@@ -448,6 +451,19 @@ void uhf_device_set_loading_callback(UHFDevice* dev, UHFLoadingCallback callback
     dev->loading_cb_ctx = context;
 }
 
+// Leave to the module what isn't one of the choices
+static void uhf_device_check_settings(UHFSettings* settings) {
+    bool power_known = false, region_known = false;
+    for(size_t i = 0; i < POWER_DBM_COUNT; i++) {
+        power_known |= settings->power == POWER_DBM[i];
+    }
+    for(size_t i = 0; i < WORKING_REGIONS_COUNT; i++) {
+        region_known |= settings->region == WORKING_REGIONS[i];
+    }
+    if(!power_known) settings->power = 0;
+    if(!region_known) settings->region = 0;
+}
+
 void uhf_device_load_settings(UHFSettings* settings) {
     *settings = (UHFSettings){0};
     if(saved_struct_load(
@@ -456,6 +472,7 @@ void uhf_device_load_settings(UHFSettings* settings) {
            sizeof(*settings),
            UHF_SETTINGS_MAGIC,
            UHF_SETTINGS_VERSION)) {
+        uhf_device_check_settings(settings);
         return;
     }
     // version 1 ended before fast_baud
@@ -463,6 +480,7 @@ void uhf_device_load_settings(UHFSettings* settings) {
            UHF_SETTINGS_PATH, settings, offsetof(UHFSettings, fast_baud), UHF_SETTINGS_MAGIC, 1)) {
         *settings = (UHFSettings){.read_banks = true};
     }
+    uhf_device_check_settings(settings);
 }
 
 void uhf_device_save_settings(const UHFSettings* settings) {

@@ -22,3 +22,4 @@ void test_file_save_again(void);
 void test_file_save_one_then_all(void);
 void test_file_many_saves(void);
 void test_file_settings(void);
+void test_file_wrong(void);

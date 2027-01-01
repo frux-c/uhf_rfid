@@ -127,6 +127,8 @@ typedef struct UHFWorker {
     uint16_t written_pc; // what the tag shows after a write, 0 if that isn't known
     UHFEpc written_epc; // its EPC, with the PC that it should have
     bool needs_pwd; // another password may get the refused ones written
+    bool user_cut; // the longer EPC took room from the User bank
+    bool has_unheard; // the current tag gave no answer to any write to a bank
     uint32_t kill_pwd;
     UHFKillFail kill_fail;
     M100LockAction lock_action;

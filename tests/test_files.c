@@ -295,5 +295,56 @@ void test_file_settings(void) {
     uhf_device_load_settings(&settings);
     CHECK(!settings.read_banks && settings.power == 22 && settings.region == 3);
     CHECK(!settings.fast_baud);
+    // not one of the choices
+    settings = (UHFSettings){.read_banks = true, .power = 255, .region = 5};
+    uhf_device_save_settings(&settings);
+    uhf_device_load_settings(&settings);
+    CHECK(settings.read_banks && !settings.power && !settings.region);
+    free_device(device);
+}
+
+static void write_wrong_file(const char* pc, int epc, int tid, int user) {
+    FILE* file = fopen(shim_path(APP_DATA_PATH("wrong.uhf")), "w");
+    fprintf(
+        file,
+        "Filetype: Flipper UHF RFID device\nVersion: 1\nPC: %s\nCRC: 12 34\nEPC_LENGTH: %d\nEPC:",
+        pc,
+        epc);
+    for(int i = 0; i < epc; i++)
+        fprintf(file, " %02X", i);
+    fprintf(file, "\nTID_LENGTH: %d\nTID:", tid);
+    for(int i = 0; i < tid; i++)
+        fprintf(file, " %02X", i);
+    fprintf(file, "\nUSER_LENGTH: %d\nUSER:", user);
+    for(int i = 0; i < user; i++)
+        fprintf(file, " %02X", i);
+    fprintf(file, "\n");
+    fclose(file);
+}
+
+// Edited by hand, or from another program
+void test_file_wrong(void) {
+    static const struct {
+        const char* pc;
+        int epc, tid, user;
+        bool loads;
+    } files[] = {
+        {"30 00", 12, 12, 2, true},
+        {"08 00", 12, 12, 2, true}, // the PC is for one word
+        {"F4 00", 12, 12, 2, true}, // and this one for 30
+        {"30 00", 11, 12, 2, false},
+        {"30 00", 12, 11, 2, false},
+        {"30 00", 12, 12, 1, false},
+        {"30 00", 64, 12, 2, false},
+    };
+    UHFDevice* device = new_device();
+    for(size_t i = 0; i < COUNT_OF(files); i++) {
+        write_wrong_file(files[i].pc, files[i].epc, files[i].tid, files[i].user);
+        CHECK(load(device, APP_DATA_PATH("wrong.uhf")) == files[i].loads);
+        if(!files[i].loads) continue;
+        const UHFEpc* epc = &device->uhf_tag_wrapper->uhf_tag->epc;
+        CHECK(epc->size == 12 && epc->pc >> 11 == 6);
+        CHECK((epc->pc & 0x07FF) == (i == 2 ? 0x0400 : 0));
+    }
     free_device(device);
 }

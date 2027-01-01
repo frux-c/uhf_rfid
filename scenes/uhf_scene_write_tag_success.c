@@ -38,7 +38,9 @@ static void uhf_scene_write_tag_success_cat_refused(
 
 static void uhf_scene_write_tag_success_cat_pc(FuriString* text, const UHFWorker* worker) {
     const uint16_t difference = uhf_worker_get_pc_difference(worker);
-    if(!worker->written_pc && worker->written & WRITE_EPC) {
+    // an EPC without any words has a PC of 0
+    if(!worker->written_pc && worker->written_epc.size &&
+       worker->written & ~worker->refused & WRITE_EPC) {
         furi_string_cat(text, "\e#PC not checked\nAnother tag nearby\nhas the same EPC.\n");
     }
     if(!difference) return;
@@ -93,8 +95,13 @@ void uhf_scene_write_tag_success_on_enter(void* ctx) {
         widget_add_icon_element(widget, 79, 0, &I_DolphinCry_49x54);
     } else {
         // without a refusal, there was nothing to write
-        furi_string_set(temp_str, written ? "Wrote " : "Turn on Write in Settings");
-        uhf_format_banks(temp_str, written, 4);
+        const uint8_t whole = written & ~refused;
+        furi_string_set(
+            temp_str,
+            whole   ? "Wrote " :
+            written ? "Only a part of " :
+                      "Turn on Write in Settings");
+        uhf_format_banks(temp_str, whole ? whole : written, 4);
         widget_add_string_element(
             widget, 2, 13, AlignLeft, AlignTop, FontSecondary, furi_string_get_cstr(temp_str));
         widget_add_line_element(widget, 0, 23, 127, 23);
@@ -102,7 +109,11 @@ void uhf_scene_write_tag_success_on_enter(void* ctx) {
         furi_string_reset(temp_str);
         uhf_scene_write_tag_success_cat_refused(temp_str, uhf_app->worker, 4);
         uhf_scene_write_tag_success_cat_pc(temp_str, uhf_app->worker);
-        if(written & WRITE_EPC) {
+        if(uhf_app->worker->user_cut) {
+            furi_string_cat(
+                temp_str, "\e#Less User memory\nThis tag keeps the end\nof a long EPC there.\n");
+        }
+        if(whole & WRITE_EPC) {
             uhf_format_hex_words(
                 temp_str, uhf_tag_get_epc(uhf_tag), uhf_tag_get_epc_size(uhf_tag));
         }

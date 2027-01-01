@@ -70,6 +70,7 @@ typedef struct {
     uint8_t unheard; // commands since the module last answered one
     uint32_t unheard_since; // when the first of those was sent
     bool may_have_reset; // it may have forgotten all that it was told, see m100_restore
+    bool finds_baudrate; // right now, so a command without an answer is nothing new
     uint8_t select_cmd[M100_SELECT_CMD_MAX]; // the last one
     UHFUart* uart;
 } M100Module;
@@ -122,8 +123,9 @@ uint8_t m100_channel_count(const M100Module* module);
 #define M100_QUERY_Q_INVENTORY 4
 #define M100_QUERY_Q_SELECTED  1
 #define M100_QUERY_Q_UNKNOWN   0xFF // the module may or may not have got the last change
-// Longest write the module takes in one command
-#define M100_WRITE_MAX_WORDS   32
+// Longest write in one command, but for an EPC. The module takes 32 words, but a tag has to keep its
+// power for all of them: with a Higgs 3, 8 words went through 15 times as often.
+#define M100_WRITE_MAX_WORDS   8
 /**
  * Set how many slots (2^q) a round has for tags to answer in. The module goes through all
  * of them before it gives up on a tag, so fewer slots make failed commands much quicker.
@@ -169,7 +171,8 @@ M100ResponseType m100_read_label_data_storage(
 
 /**
  * Write a bank of saved_tag onto the selected tag, from word source_address on and at
- * most M100_WRITE_MAX_WORDS at a time. The EPC bank is always written from the start.
+ * most M100_WRITE_MAX_WORDS at a time. Of the EPC bank, the PC and the EPC are always written in
+ * one go. Not the CRC: the tag works that out, and a Higgs 3 takes nothing with another one.
  * word_limit caps how many words of the RFU bank are written (0 = all of it).
  */
 M100ResponseType m100_write_label_data_storage(
