@@ -5,7 +5,21 @@ void uhf_read_tag_worker_callback(UHFWorkerEvent event, void* ctx) {
     UHFApp* uhf_app = ctx;
     if(event == UHFWorkerEventSuccess) {
         view_dispatcher_send_custom_event(uhf_app->view_dispatcher, UHFCustomEventWorkerExit);
+    } else if(event == UHFWorkerEventNoModule) {
+        view_dispatcher_send_custom_event(uhf_app->view_dispatcher, UHFCustomEventWorkerNoModule);
     }
+}
+
+static void uhf_scene_read_tag_start(UHFApp* uhf_app) {
+    uhf_worker_start(
+        uhf_app->worker,
+        scene_manager_get_scene_state(uhf_app->scene_manager, UHFSceneReadTag) !=
+                UHFReadModeSingle ?
+            UHFWorkerStateReadSelected :
+            UHFWorkerStateDetectSingle,
+        uhf_read_tag_worker_callback,
+        uhf_app);
+    uhf_blink_start(uhf_app);
 }
 
 void uhf_scene_read_tag_on_enter(void* ctx) {
@@ -28,13 +42,7 @@ void uhf_scene_read_tag_on_enter(void* ctx) {
 
     // Start worker
     view_dispatcher_switch_to_view(uhf_app->view_dispatcher, UHFViewPopup);
-    uhf_worker_start(
-        uhf_app->worker,
-        selected ? UHFWorkerStateReadSelected : UHFWorkerStateDetectSingle,
-        uhf_read_tag_worker_callback,
-        uhf_app);
-
-    uhf_blink_start(uhf_app);
+    uhf_scene_read_tag_start(uhf_app);
 }
 
 bool uhf_scene_read_tag_on_event(void* ctx, SceneManagerEvent event) {
@@ -43,6 +51,7 @@ bool uhf_scene_read_tag_on_event(void* ctx, SceneManagerEvent event) {
     if(event.type == SceneManagerEventTypeCustom && event.event == UHFCustomEventWorkerExit) {
         // Notify here, not in the success scene, so returning to it stays quiet
         dolphin_deed(DolphinDeedNfcReadSuccess);
+        uhf_app->tag_unsaved = false;
         if(scene_manager_get_scene_state(uhf_app->scene_manager, UHFSceneReadTag) ==
            UHFReadModeUnlock) {
             // from now on, Retry reads what it did before
@@ -54,8 +63,7 @@ bool uhf_scene_read_tag_on_event(void* ctx, SceneManagerEvent event) {
                     UHFReadModeSingle);
             if(uhf_app->worker->tag_locked) {
                 notification_message(uhf_app->notifications, &sequence_error);
-                bool again = uhf_show_message(
-                    uhf_app, &I_DolphinMad_66x47, "Wrong\nPassword", NULL, "Retry");
+                bool again = uhf_ask_retry(uhf_app, &I_DolphinMad_66x47, "Wrong\nPassword", NULL);
                 scene_manager_next_scene(uhf_app->scene_manager, UHFSceneReadTagSuccess);
                 if(again) {
                     // as if Unlock was pressed there
@@ -66,6 +74,16 @@ bool uhf_scene_read_tag_on_event(void* ctx, SceneManagerEvent event) {
         }
         notification_message(uhf_app->notifications, &sequence_success);
         scene_manager_next_scene(uhf_app->scene_manager, UHFSceneReadTagSuccess);
+        consumed = true;
+    } else if(
+        event.type == SceneManagerEventTypeCustom && event.event == UHFCustomEventWorkerNoModule) {
+        uhf_blink_stop(uhf_app);
+        notification_message(uhf_app->notifications, &sequence_error);
+        if(!uhf_ask_retry_module(uhf_app, NULL)) {
+            return scene_manager_previous_scene(uhf_app->scene_manager);
+        }
+        uhf_worker_stop(uhf_app->worker);
+        uhf_scene_read_tag_start(uhf_app);
         consumed = true;
     }
     return consumed;

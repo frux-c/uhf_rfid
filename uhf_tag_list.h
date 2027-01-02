@@ -5,7 +5,7 @@
 
 // Tags found by a multi-read (inventory), unique by EPC.
 // Filled by the worker thread and read by the UI, so every access takes the mutex.
-#define UHF_TAG_LIST_MAX          32
+#define UHF_TAG_LIST_MAX          64
 // A tag not heard from for this long is treated as out of range
 #define UHF_TAG_LIST_STALE_MS     1500
 // A tag that answered this recently is read on before all others
@@ -55,6 +55,10 @@ typedef enum {
 
 typedef struct UHFTagList UHFTagList;
 
+// One bit for each listed tag
+typedef uint64_t UHFTagListSet;
+_Static_assert(UHF_TAG_LIST_MAX <= 8 * sizeof(UHFTagListSet), "a bit for each tag");
+
 UHFTagList* uhf_tag_list_alloc();
 void uhf_tag_list_free(UHFTagList* list);
 void uhf_tag_list_reset(UHFTagList* list);
@@ -64,6 +68,9 @@ UHFTagListResult
     uhf_tag_list_add(UHFTagList* list, const UHFEpc* epc, int8_t rssi, const UHFLink* link);
 
 size_t uhf_tag_list_get_count(UHFTagList* list);
+
+/** Number of tags that are in range, see uhf_tag_list_entry_is_live. */
+size_t uhf_tag_list_get_live_count(UHFTagList* list);
 
 /** Copy an entry out; returns false when index is out of range. */
 bool uhf_tag_list_get(UHFTagList* list, size_t index, UHFTagListEntry* out);

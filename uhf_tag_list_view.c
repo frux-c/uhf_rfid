@@ -2,11 +2,11 @@
 #include <gui/elements.h>
 
 /*
- *  3 tags | RSSI dBm            One row per EPC: its first and last 2 bytes
+ *  3 tags, 1 read      dBm      One row per EPC: its first and last 2 bytes
  *  │ E280..1234  v  -41 │       and the live RSSI (closer to 0 = closer,
  *  │ E280..5678 TID -63 │       "--" = out of range). In between: a check once
  *  │ 3000..5B6A      -- │       all banks are read, "TID" while only that is.
- *  1/3 read   Save All ▶
+ *  O Open     Save All ▶
  */
 
 // EPC bytes shown at each end of a row; the tail is what tends to differ between tags
@@ -61,6 +61,18 @@ static void uhf_tag_list_view_draw_check(Canvas* canvas, int32_t x, int32_t y) {
     canvas_draw_line(canvas, x + 2, y + 2, x + 6, y - 2);
 }
 
+// elements_button_center() would run into the right button, and apps can't use its icon
+static void uhf_tag_list_view_draw_open_button(Canvas* canvas) {
+    const char* text = "Open";
+    const int32_t width = canvas_string_width(canvas, text) + 17;
+    canvas_draw_rbox(canvas, 0, 52, width, 16, 3); // the lower corners are off the screen
+    canvas_set_color(canvas, ColorWhite);
+    canvas_draw_circle(canvas, 7, 58, 3);
+    canvas_draw_box(canvas, 6, 57, 3, 3);
+    canvas_draw_str(canvas, 14, 61, text);
+    canvas_set_color(canvas, ColorBlack);
+}
+
 static void uhf_tag_list_view_draw_callback(Canvas* canvas, void* _model) {
     UHFTagListViewModel* model = _model;
     size_t count = uhf_tag_list_get_count(model->tag_list);
@@ -71,17 +83,26 @@ static void uhf_tag_list_view_draw_callback(Canvas* canvas, void* _model) {
     if(count == 0) {
         furi_string_set(text, "Scanning for tags...");
     } else {
-        // the rows' numbers are RSSI in dBm; there's no room to say so on each row
         furi_string_printf(
             text,
-            "%u tag%s%s | RSSI dBm",
+            "%u%s",
             (unsigned)count,
-            count == 1 ? "" : "s",
-            count >= UHF_TAG_LIST_MAX ? " max" : "");
+            count >= UHF_TAG_LIST_MAX ? " max" :
+            count == 1                ? " tag" :
+                                        " tags");
+        if(model->show_progress) {
+            furi_string_cat_printf(
+                text, ", %u read", (unsigned)uhf_tag_list_get_read_count(model->tag_list));
+        }
     }
     canvas_draw_str(canvas, 2, 9, furi_string_get_cstr(text));
 
     canvas_set_font(canvas, FontSecondary);
+    // the rows' numbers; there's no room to say so on each of them
+    if(count > 0) {
+        canvas_draw_str_aligned(
+            canvas, UHF_TAG_LIST_VIEW_ROW_WIDTH - 4, 9, AlignRight, AlignBottom, "dBm");
+    }
     UHFTagListEntry entry;
     for(size_t row = 0; row < UHF_TAG_LIST_VIEW_ROWS; row++) {
         size_t index = model->window + row;
@@ -124,15 +145,8 @@ static void uhf_tag_list_view_draw_callback(Canvas* canvas, void* _model) {
             UHF_TAG_LIST_VIEW_ROWS * UHF_TAG_LIST_VIEW_ROW_HEIGHT - 1,
             model->selected,
             count);
+        uhf_tag_list_view_draw_open_button(canvas);
         elements_button_right(canvas, "Save All");
-        if(model->show_progress) {
-            furi_string_printf(
-                text,
-                "%u/%u read",
-                (unsigned)uhf_tag_list_get_read_count(model->tag_list),
-                (unsigned)count);
-            canvas_draw_str(canvas, 4, 62, furi_string_get_cstr(text));
-        }
     }
     furi_string_free(text);
 }

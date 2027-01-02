@@ -10,10 +10,11 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define COUNT_OF(x) (sizeof(x) / sizeof(x[0]))
-#define MIN(a, b)   ((a) < (b) ? (a) : (b))
-#define MAX(a, b)   ((a) > (b) ? (a) : (b))
-#define UNUSED(x)   (void)(x)
+#define COUNT_OF(x)            (sizeof(x) / sizeof(x[0]))
+#define MIN(a, b)              ((a) < (b) ? (a) : (b))
+#define MAX(a, b)              ((a) > (b) ? (a) : (b))
+#define CLAMP(x, upper, lower) (MIN(upper, MAX(x, lower)))
+#define UNUSED(x)              (void)(x)
 
 #define furi_assert(...)   assert(FURI_FIRST(__VA_ARGS__, 0))
 #define furi_check(...)    assert(FURI_FIRST(__VA_ARGS__, 0))

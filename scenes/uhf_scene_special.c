@@ -10,6 +10,7 @@ static void uhf_scene_special_worker_callback(UHFWorkerEvent event, void* ctx) {
             uhf_app->view_dispatcher,
             event == UHFWorkerEventSuccess  ? UHFCustomEventWorkerExit :
             event == UHFWorkerEventManyTags ? UHFCustomEventWorkerManyTags :
+            event == UHFWorkerEventNoModule ? UHFCustomEventWorkerNoModule :
                                               UHFCustomEventWorkerFail);
     }
 }
@@ -23,7 +24,8 @@ static void uhf_scene_special_button_callback(GuiButtonType result, InputType ty
 
 // Dolphins that look to the right go on the left, the others on the right
 static void uhf_scene_special_show(UHFApp* uhf_app, const Icon* icon, const char* text) {
-    bool on_right = icon == &I_DolphinCry_49x54 || icon == &I_WarningDolphinFlip_45x42;
+    bool on_right = icon == &I_DolphinCry_49x54 || icon == &I_WarningDolphinFlip_45x42 ||
+                    icon == &I_DolphinHappyFlip_59x63;
     widget_reset(uhf_app->widget);
     widget_add_icon_element(
         uhf_app->widget,
@@ -59,10 +61,10 @@ void uhf_scene_special_on_enter(void* ctx) {
 bool uhf_scene_special_on_event(void* ctx, SceneManagerEvent event) {
     UHFApp* uhf_app = ctx;
     if(event.type != SceneManagerEventTypeCustom) return false;
-    if(event.event == GuiButtonTypeRight) {
+    if(event.event == GuiButtonTypeLeft) {
         uhf_worker_stop(uhf_app->worker);
         uhf_scene_special_start(uhf_app);
-    } else if(uhf_scene_special_is_led(uhf_app)) {
+    } else if(uhf_scene_special_is_led(uhf_app) && event.event != UHFCustomEventWorkerNoModule) {
         // sent whenever the tag starts or stops answering
         bool flashing = event.event == UHFCustomEventWorkerExit;
         uhf_scene_special_show(
@@ -80,19 +82,21 @@ bool uhf_scene_special_on_event(void* ctx, SceneManagerEvent event) {
                 temperature < 0 ? "-" : "",
                 abs(temperature) / 10,
                 abs(temperature) % 10);
-            uhf_scene_special_show(uhf_app, &I_DolphinReadingSuccess_59x63, uhf_app->text_store);
+            uhf_scene_special_show(uhf_app, &I_DolphinHappyFlip_59x63, uhf_app->text_store);
             notification_message(uhf_app->notifications, &sequence_success);
         } else {
             bool many = event.event == UHFCustomEventWorkerManyTags;
             uhf_scene_special_show(
                 uhf_app,
                 many ? &I_WarningDolphinFlip_45x42 : &I_DolphinCry_49x54,
-                many ? "Several Tags" : "No Reading");
+                many                                        ? "Several Tags" :
+                event.event == UHFCustomEventWorkerNoModule ? "No Module" :
+                                                              "No Reading");
             notification_message(uhf_app->notifications, &sequence_error);
         }
         widget_add_button_element(
             uhf_app->widget,
-            GuiButtonTypeRight,
+            GuiButtonTypeLeft,
             "Again",
             uhf_scene_special_button_callback,
             uhf_app);

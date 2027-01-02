@@ -1,5 +1,6 @@
 // Saving, loading and comparing tags on the SD card
 #include <unistd.h>
+#include <toolbox/saved_struct.h>
 #include "../uhf_device.h"
 #include "sim.h"
 #include "test.h"
@@ -247,13 +248,13 @@ void test_file_save_again(void) {
 void test_file_many_saves(void) {
     UHFDevice* device = new_device();
     UHFTagList* list = uhf_tag_list_alloc();
-    for(unsigned i = 0; i < 40; i++) {
+    for(unsigned i = 0; i < UHF_TAG_LIST_MAX + 8; i++) {
         char epc[32];
         snprintf(epc, sizeof(epc), "E280 1160 %04X", i);
         list_tag(list, make_tag(epc, "", "", ""));
     }
     UHFTagListCheck check = uhf_device_check_list(device, list);
-    CHECK(check.new_tags == UINT32_MAX);
+    CHECK(check.new_tags == UINT64_MAX);
     CHECK(uhf_device_save_list(device, list, check.new_tags, "all"));
     CHECK(count_files("/data/all") == UHF_TAG_LIST_MAX);
     CHECK(!uhf_device_check_list(device, list).new_tags);
@@ -282,5 +283,68 @@ void test_file_settings(void) {
     settings = (UHFSettings){0};
     uhf_device_load_settings(&settings);
     CHECK(!settings.read_banks && settings.power == 24 && settings.region == 2);
+    CHECK(!settings.fast_baud);
+    settings.fast_baud = true;
+    uhf_device_save_settings(&settings);
+    settings = (UHFSettings){0};
+    uhf_device_load_settings(&settings);
+    CHECK(settings.fast_baud && settings.power == 24);
+    // a file from version 2.1.0, which didn't have fast_baud
+    const uint8_t old[] = {false, 22, 3};
+    saved_struct_save(APP_DATA_PATH("settings.bin"), old, sizeof(old), 0x55, 1);
+    uhf_device_load_settings(&settings);
+    CHECK(!settings.read_banks && settings.power == 22 && settings.region == 3);
+    CHECK(!settings.fast_baud);
+    // not one of the choices
+    settings = (UHFSettings){.read_banks = true, .power = 255, .region = 5};
+    uhf_device_save_settings(&settings);
+    uhf_device_load_settings(&settings);
+    CHECK(settings.read_banks && !settings.power && !settings.region);
+    free_device(device);
+}
+
+static void write_wrong_file(const char* pc, int epc, int tid, int user) {
+    FILE* file = fopen(shim_path(APP_DATA_PATH("wrong.uhf")), "w");
+    fprintf(
+        file,
+        "Filetype: Flipper UHF RFID device\nVersion: 1\nPC: %s\nCRC: 12 34\nEPC_LENGTH: %d\nEPC:",
+        pc,
+        epc);
+    for(int i = 0; i < epc; i++)
+        fprintf(file, " %02X", i);
+    fprintf(file, "\nTID_LENGTH: %d\nTID:", tid);
+    for(int i = 0; i < tid; i++)
+        fprintf(file, " %02X", i);
+    fprintf(file, "\nUSER_LENGTH: %d\nUSER:", user);
+    for(int i = 0; i < user; i++)
+        fprintf(file, " %02X", i);
+    fprintf(file, "\n");
+    fclose(file);
+}
+
+// Edited by hand, or from another program
+void test_file_wrong(void) {
+    static const struct {
+        const char* pc;
+        int epc, tid, user;
+        bool loads;
+    } files[] = {
+        {"30 00", 12, 12, 2, true},
+        {"08 00", 12, 12, 2, true}, // the PC is for one word
+        {"F4 00", 12, 12, 2, true}, // and this one for 30
+        {"30 00", 11, 12, 2, false},
+        {"30 00", 12, 11, 2, false},
+        {"30 00", 12, 12, 1, false},
+        {"30 00", 64, 12, 2, false},
+    };
+    UHFDevice* device = new_device();
+    for(size_t i = 0; i < COUNT_OF(files); i++) {
+        write_wrong_file(files[i].pc, files[i].epc, files[i].tid, files[i].user);
+        CHECK(load(device, APP_DATA_PATH("wrong.uhf")) == files[i].loads);
+        if(!files[i].loads) continue;
+        const UHFEpc* epc = &device->uhf_tag_wrapper->uhf_tag->epc;
+        CHECK(epc->size == 12 && epc->pc >> 11 == 6);
+        CHECK((epc->pc & 0x07FF) == (i == 2 ? 0x0400 : 0));
+    }
     free_device(device);
 }

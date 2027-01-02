@@ -11,29 +11,9 @@ void uhf_write_tag_worker_callback(UHFWorkerEvent event, void* ctx) {
         view_dispatcher_send_custom_event(uhf_app->view_dispatcher, UHFCustomEventWorkerManyTags);
     } else if(event == UHFWorkerEventLocked) {
         view_dispatcher_send_custom_event(uhf_app->view_dispatcher, UHFCustomEventWorkerLocked);
+    } else if(event == UHFWorkerEventNoModule) {
+        view_dispatcher_send_custom_event(uhf_app->view_dispatcher, UHFCustomEventWorkerNoModule);
     }
-}
-
-// Says which banks the tag didn't take, and why
-static bool uhf_scene_write_tag_show_refused(
-    UHFApp* uhf_app,
-    const Icon* icon,
-    const char* header,
-    bool why,
-    const char* action) {
-    const UHFWorker* worker = uhf_app->worker;
-    // a header of two lines leaves room for two lines of text
-    const bool full = strchr(header, '\n') && __builtin_popcount(worker->refused) > 2;
-    const char* reason = full                               ? "" :
-                         !why                               ? "Not written:\n" :
-                         !worker->too_big                   ? "Locked:\n" :
-                         worker->too_big == worker->refused ? "Too big:\n" :
-                                                              "Locked or too big:\n";
-    FuriString* text = furi_string_alloc_set(reason);
-    uhf_format_banks(text, worker->refused, 2);
-    bool confirmed = uhf_show_message(uhf_app, icon, header, furi_string_get_cstr(text), action);
-    furi_string_free(text);
-    return confirmed;
 }
 
 static void uhf_scene_write_tag_start(UHFApp* uhf_app) {
@@ -63,69 +43,82 @@ void uhf_scene_write_tag_on_enter(void* ctx) {
     uhf_scene_write_tag_start(uhf_app);
 }
 
+// What was written and what wasn't is all on one screen. The PC comes before it, as that can be
+// fixed.
+static void uhf_scene_write_tag_show_result(UHFApp* uhf_app) {
+    scene_manager_next_scene(uhf_app->scene_manager, UHFSceneWriteTagSuccess);
+    if(uhf_worker_get_pc_difference(uhf_app->worker) & UHF_PC_UMI) uhf_open_switch_pc(uhf_app);
+}
+
+// The user has no password for a locked tag. It may have taken some banks anyway.
+static bool uhf_scene_write_tag_leave(UHFApp* uhf_app) {
+    if(!uhf_app->worker->written) return scene_manager_previous_scene(uhf_app->scene_manager);
+    uhf_scene_write_tag_show_result(uhf_app);
+    return true;
+}
+
+static bool uhf_scene_write_tag_ask_password(UHFApp* uhf_app) {
+    const bool had_one = uhf_app->worker->access_pwd;
+    FuriString* text = furi_string_alloc();
+    // a header of two lines leaves room for two lines of text
+    if(!had_one || __builtin_popcount(uhf_app->worker->refused) <= 2) {
+        furi_string_set(text, "Not written:\n");
+    }
+    uhf_format_banks(text, uhf_app->worker->refused, 2);
+    const char* banks = furi_string_get_cstr(text);
+    bool confirmed =
+        had_one ?
+            uhf_ask_retry(uhf_app, &I_DolphinMad_66x47, "Wrong\nPassword", banks) :
+            uhf_show_message(uhf_app, &I_DolphinSulk_57x47, "Tag Is Locked", banks, "Unlock");
+    furi_string_free(text);
+    return confirmed;
+}
+
 bool uhf_scene_write_tag_on_event(void* ctx, SceneManagerEvent event) {
     UHFApp* uhf_app = ctx;
-    bool consumed = false;
     if(event.type != SceneManagerEventTypeCustom) return false;
-    if(event.event == UHFCustomEventViewExit) {
-        return scene_manager_previous_scene(uhf_app->scene_manager);
-    }
-    if(event.event == UHFCustomEventWorkerLocked) {
+    // Notify here, not in the result scene, so returning to it stays quiet
+    switch(event.event) {
+    case UHFCustomEventViewExit:
+        return uhf_scene_write_tag_leave(uhf_app);
+    case UHFCustomEventWorkerLocked:
         notification_message(uhf_app->notifications, &sequence_error);
-        bool had_one = uhf_app->worker->access_pwd;
-        if(!uhf_scene_write_tag_show_refused(
-               uhf_app,
-               had_one ? &I_DolphinMad_66x47 : &I_WarningDolphinFlip_45x42,
-               had_one ? "Wrong\nPassword" : "Tag Is Locked",
-               false,
-               had_one ? "Retry" : "Unlock")) {
-            return scene_manager_previous_scene(uhf_app->scene_manager);
-        }
+        if(!uhf_scene_write_tag_ask_password(uhf_app)) return uhf_scene_write_tag_leave(uhf_app);
         scene_manager_set_scene_state(
             uhf_app->scene_manager, UHFSceneWriteTag, UHFWriteStepPasswordAsked);
         uhf_app->editor.target = UHFEditUsedPwd;
         scene_manager_next_scene(uhf_app->scene_manager, UHFSceneEditBytes);
         return true;
-    }
-    if(event.event == UHFCustomEventWorkerFail && uhf_app->worker->refused == WRITE_TID &&
-       uhf_app->worker->written) {
-        // most tags keep their TID, so this is as good as it gets
-        notification_message(uhf_app->notifications, &sequence_semi_success);
-        uhf_show_message(
-            uhf_app, &I_DolphinWait_59x54, "TID Is Locked", "The rest was\nwritten", NULL);
-        return scene_manager_previous_scene(uhf_app->scene_manager);
-    }
-    if(event.event == UHFCustomEventWorkerExit) {
-        // Notify here, not in the success scene, so returning to it stays quiet
-        dolphin_deed(DolphinDeedNfcReadSuccess);
-        notification_message(uhf_app->notifications, &sequence_success);
-        scene_manager_next_scene(uhf_app->scene_manager, UHFSceneWriteTagSuccess);
-        consumed = true;
-    } else if(event.event == UHFCustomEventWorkerFail || event.event == UHFCustomEventWorkerManyTags) {
-        bool many = event.event == UHFCustomEventWorkerManyTags;
+    case UHFCustomEventWorkerManyTags:
+    case UHFCustomEventWorkerNoModule:
         uhf_blink_stop(uhf_app);
         notification_message(uhf_app->notifications, &sequence_error);
-        bool retry = many ? uhf_show_message(
-                                uhf_app,
-                                &I_WarningDolphinFlip_45x42,
-                                "Several Tags",
-                                "Move the\nothers away",
-                                "Retry") :
-                            uhf_scene_write_tag_show_refused(
-                                uhf_app,
-                                &I_DolphinCry_49x54,
-                                uhf_app->worker->written ? "Partly Written" : "Write Failed",
-                                true,
-                                "Retry");
-        if(retry) {
-            uhf_worker_stop(uhf_app->worker);
-            uhf_scene_write_tag_start(uhf_app);
-            consumed = true;
-        } else {
-            consumed = scene_manager_previous_scene(uhf_app->scene_manager);
+        if(!(event.event == UHFCustomEventWorkerManyTags ?
+                 uhf_ask_retry_many(uhf_app) :
+                 uhf_ask_retry_module(
+                     uhf_app,
+                     uhf_app->worker->changes_tag ? "Check wiring.\nTag may be\npartly written" :
+                                                    NULL))) {
+            return scene_manager_previous_scene(uhf_app->scene_manager);
         }
+        uhf_worker_stop(uhf_app->worker);
+        uhf_scene_write_tag_start(uhf_app);
+        return true;
+    case UHFCustomEventWorkerExit:
+    case UHFCustomEventWorkerFail:
+        if(!uhf_app->worker->written) {
+            notification_message(uhf_app->notifications, &sequence_error);
+        } else if(uhf_app->worker->refused) {
+            notification_message(uhf_app->notifications, &sequence_semi_success);
+        } else {
+            dolphin_deed(DolphinDeedNfcReadSuccess);
+            notification_message(uhf_app->notifications, &sequence_success);
+        }
+        uhf_scene_write_tag_show_result(uhf_app);
+        return true;
+    default:
+        return false;
     }
-    return consumed;
 }
 
 void uhf_scene_write_tag_on_exit(void* ctx) {

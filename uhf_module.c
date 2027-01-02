@@ -1,15 +1,19 @@
 #include "uhf_module.h"
 #include "uhf_module_cmd.h"
 
-#define M100_REPLY_TIMEOUT_MS      300U
+// The longest reply to a read took 64 ms, and saying that no tag is there takes about 90. With
+// no radio work to do, the module sometimes stops for 24 or 590 ms, even in the middle of a
+// reply. Asking again after a short while costs less than always waiting that long.
+#define M100_REPLY_TIMEOUT_MS      120U
+#define M100_SLOW_REPLY_TIMEOUT_MS 300U // for tags that save something, and slow baud rates
+#define M100_REPLY_TRIES           8U // together longer than the module stops for
+// With this many commands unanswered for so long, it isn't there any more
+#define M100_LOST_COMMANDS         6U
+#define M100_LOST_MS               2000U
 #define M100_HEADER_SIZE           5U
 #define M100_FRAME_OVERHEAD        (M100_HEADER_SIZE + 2U)
 // header + access pwd/bank/addr/word count + crc/pc + bank data + checksum/end
 #define M100_WRITE_CMD_MAX         (M100_HEADER_SIZE + 9U + 4U + UHF_BANK_MAX_BYTES + 2U)
-// header + select params + mask + checksum/end
-#define M100_SELECT_CMD_MAX        (M100_HEADER_SIZE + 7U + M100_SELECT_MASK_MAX_BYTES + 2U)
-// Mask length is a single byte holding the bit count.
-#define M100_SELECT_MASK_MAX_BYTES 31U
 // Frame type byte
 #define M100_TYPE_RESPONSE         0x01
 #define M100_TYPE_NOTIFICATION     0x02
@@ -65,15 +69,78 @@ static M100ResponseType
     }
 }
 
+static uint32_t m100_reply_timeout(const M100Module* module, uint8_t command) {
+    const bool saves = command == CMD_WRITE_LABEL_DATA_STORE.cmd[2] ||
+                       command == CMD_LOCK_LABEL_DATA_STORE.cmd[2] ||
+                       command == CMD_INACTIVATE_KILL_TAG.cmd[2];
+    return saves || module->uart->baudrate < UHF_UART_DEFAULT_BAUDRATE ?
+               M100_SLOW_REPLY_TIMEOUT_MS :
+               M100_REPLY_TIMEOUT_MS;
+}
+
+static void m100_count_unheard(M100Module* module, uint32_t sent_at) {
+    if(!module->unheard) module->unheard_since = sent_at;
+    if(module->unheard < M100_LOST_COMMANDS) module->unheard++;
+    module->may_have_reset = true;
+}
+
+void m100_expect_answer(M100Module* module) {
+    module->unheard = 0;
+}
+
+bool m100_is_lost(const M100Module* module) {
+    return module->unheard >= M100_LOST_COMMANDS &&
+           furi_get_tick() - module->unheard_since >= furi_ms_to_ticks(M100_LOST_MS);
+}
+
+static bool m100_restore(M100Module* module);
+static bool m100_find_baudrate(M100Module* module);
+static bool m100_send_hopping(M100Module* module, bool hopping);
+
+// Whether a command is for tags. Which of them hear it depends on what the module was told before.
+static bool m100_is_for_tags(uint8_t command) {
+    return command == CMD_SINGLE_POLLING.cmd[2] ||
+           command == CMD_READ_LABEL_DATA_STORAGE_AREA.cmd[2] ||
+           command == CMD_WRITE_LABEL_DATA_STORE.cmd[2] ||
+           command == CMD_LOCK_LABEL_DATA_STORE.cmd[2] ||
+           command == CMD_INACTIVATE_KILL_TAG.cmd[2];
+}
+
 static M100ResponseType
     setup_and_send_rx(M100Module* module, const uint8_t* cmd, size_t cmd_length) {
     UHFUart* uart = module->uart;
+    if(module->may_have_reset && m100_is_for_tags(cmd[2]) && !m100_restore(module)) {
+        return M100EmptyResponse;
+    }
+    if(module->unheard && uart->baudrate == UHF_FAST_BAUDRATE && !module->finds_baudrate) {
+        m100_find_baudrate(module);
+    }
+    const bool answer_is_vague = cmd[2] == CMD_READ_LABEL_DATA_STORAGE_AREA.cmd[2] ||
+                                 cmd[2] == CMD_LOCK_LABEL_DATA_STORE.cmd[2];
+    if(answer_is_vague && module->unanswered == cmd[2]) {
+        // The answer to the last one doesn't say what it was for, so it could be taken for
+        // this one's. They come in order: once another command is answered, it is through.
+        const Buffer* buffer = uart->buffer;
+        const M100ResponseType status = setup_and_send_rx(
+            module, CMD_GET_TRANSMITTING_POWER.cmd, CMD_GET_TRANSMITTING_POWER.length);
+        // An error could still be the late answer
+        if(status != M100SuccessResponse || buffer->data[2] != CMD_GET_TRANSMITTING_POWER.cmd[2]) {
+            return M100ValidationFail;
+        }
+        module->unanswered = 0;
+    }
+    const uint32_t timeout = m100_reply_timeout(module, cmd[2]);
     furi_stream_buffer_reset(uart->rx_stream);
     uhf_uart_send_wait(uart, cmd, cmd_length);
     uint32_t start_tick = furi_get_tick();
     for(;;) {
-        M100ResponseType rp_type = m100_receive_frame(uart, start_tick, M100_REPLY_TIMEOUT_MS);
-        if(rp_type != M100SuccessResponse) return rp_type;
+        M100ResponseType rp_type = m100_receive_frame(uart, start_tick, timeout);
+        if(rp_type != M100SuccessResponse) {
+            if(answer_is_vague) module->unanswered = cmd[2];
+            m100_count_unheard(module, start_tick);
+            return rp_type;
+        }
+        m100_expect_answer(module);
         uint8_t* data = uart->buffer->data;
         size_t length = uart->buffer->size;
         if(data[1] != M100_TYPE_RESPONSE && data[1] != M100_TYPE_NOTIFICATION) continue;
@@ -95,13 +162,14 @@ static bool m100_send_simple(M100Module* module, const uint8_t* cmd, size_t cmd_
 }
 
 // Classify an error response (command byte 0xFF) to a command for uhf_tag.
-static M100ResponseType m100_error_response(Buffer* buffer, UHFTag* uhf_tag) {
+static M100ResponseType
+    m100_error_response(const M100Module* module, Buffer* buffer, UHFTag* uhf_tag) {
     uint8_t code = buffer->size > M100_FRAME_OVERHEAD ? buffer->data[5] : 0;
     // after the code come the length, PC and EPC of the tag, if there was one: it can be
     // another tag that answered
     size_t epc_size = uhf_tag_get_epc_size(uhf_tag);
-    if(buffer->size > M100_FRAME_OVERHEAD + 1U &&
-       (buffer->data[6] != 2U + epc_size ||
+    if(!module->tid_bits && buffer->size > M100_FRAME_OVERHEAD + 1U &&
+       (buffer->size < M100_FRAME_OVERHEAD + 4U + epc_size || buffer->data[6] != 2U + epc_size ||
         memcmp(buffer->data + 9, uhf_tag_get_epc(uhf_tag), epc_size) != 0)) {
         return M100ValidationFail;
     }
@@ -254,6 +322,60 @@ bool m100_set_query_q(M100Module* module, uint8_t q) {
     return true;
 }
 
+// See if the module still uses the fast baud rate. After a reset it is at the default one, once it has
+// started again. Returns whether it answers.
+static bool m100_find_baudrate(M100Module* module) {
+    const uint16_t power = module->transmitting_power;
+    module->finds_baudrate = true;
+    bool found = m100_get_transmitting_power(module);
+    if(!found) {
+        uhf_uart_set_baudrate(module->uart, UHF_UART_DEFAULT_BAUDRATE);
+        found = m100_get_transmitting_power(module);
+        if(!found || !m100_set_baudrate(module, UHF_FAST_BAUDRATE)) {
+            uhf_uart_set_baudrate(module->uart, UHF_FAST_BAUDRATE); // look again next time
+        }
+    }
+    module->finds_baudrate = false;
+    module->transmitting_power = power;
+    module->may_have_reset = true;
+    return found;
+}
+
+// A module that loses its power for a moment goes back to its defaults, and any tag would take what
+// is for the selected one. All that shows is a command without an answer, so after one of those tell
+// it everything again. Returns false if that didn't work, then the next command tries it once more.
+static bool m100_restore(M100Module* module) {
+    const WorkingRegion region = module->region;
+    const bool region_known = module->region_known;
+    const uint16_t power = module->transmitting_power;
+    const uint8_t channel = module->channel, q = module->query_q;
+    if(module->uart->baudrate == UHF_FAST_BAUDRATE && !m100_find_baudrate(module)) return false;
+    module->may_have_reset = false; // true again if any of these gets no answer
+    // what isn't known is up to the caller, as always
+    if(region_known) m100_set_working_region(module, region);
+    if(power && !module->may_have_reset) m100_set_transmitting_power(module, power);
+    if(channel < M100_CHANNEL_UNKNOWN && !module->may_have_reset) {
+        module->channel = M100_CHANNEL_UNKNOWN; // it hops again
+        m100_set_channel(module, channel);
+    } else if(channel == M100_CHANNEL_HOPPING && !module->may_have_reset) {
+        m100_send_hopping(module, module->freq_hopping);
+    }
+    bool selects = true;
+    if(q != M100_QUERY_Q_UNKNOWN && !module->may_have_reset) selects = m100_set_query_q(module, q);
+    if(q == M100_QUERY_Q_SELECTED && selects && !module->may_have_reset) {
+        const size_t size = M100_FRAME_OVERHEAD + module->select_cmd[4];
+        selects = m100_send_simple(module, module->select_cmd, size);
+    }
+    // these are what it should have, whether or not it got them now
+    module->region = region;
+    module->region_known = region_known;
+    module->transmitting_power = power;
+    module->channel = channel;
+    module->query_q = q;
+    module->may_have_reset |= !selects;
+    return !module->may_have_reset;
+}
+
 M100ResponseType m100_single_poll(M100Module* module, UHFEpc* epc, int8_t* rssi) {
     M100ResponseType rp_type =
         setup_and_send_rx(module, CMD_SINGLE_POLLING.cmd, CMD_SINGLE_POLLING.length);
@@ -267,11 +389,12 @@ bool m100_select_matches(const UHFEpc* selected, const UHFEpc* other) {
 }
 
 M100ResponseType m100_set_select(M100Module* module, UHFTag* uhf_tag) {
-    uint8_t cmd[M100_SELECT_CMD_MAX];
+    uint8_t* cmd = module->select_cmd;
     size_t mask_length_bytes = uhf_tag_get_epc_size(uhf_tag);
     if(mask_length_bytes > M100_SELECT_MASK_MAX_BYTES) {
         mask_length_bytes = M100_SELECT_MASK_MAX_BYTES;
     }
+    if(module->tid_bits) mask_length_bytes = M100_TID_BYTES;
     // payload: sel param(1) + ptr(4) + mask len(1) + truncate(1) + mask
     size_t payload_len = 7 + mask_length_bytes;
     size_t cmd_length = M100_HEADER_SIZE + payload_len + 2;
@@ -280,14 +403,14 @@ M100ResponseType m100_set_select(M100Module* module, UHFTag* uhf_tag) {
     cmd[4] = payload_len & 0xFF;
     // Set the SL flag of the tag with this EPC, and clear that of all others. Going by the
     // session flag instead, a tag that misses this command counts as selected.
-    cmd[5] = 0x81; // target SL, action 0, mem bank EPC
+    cmd[5] = module->tid_bits ? 0x82 : 0x81; // target SL, action 0, mem bank TID or EPC
     cmd[6] = 0x00; // ptr: EPC data begins at bit 0x20, after CRC and PC
     cmd[7] = 0x00;
     cmd[8] = 0x00;
-    cmd[9] = 0x20;
-    cmd[10] = mask_length_bytes * 8; // mask length in bits
+    cmd[9] = module->tid_bits ? 0x00 : 0x20;
+    cmd[10] = module->tid_bits ? module->tid_bits : mask_length_bytes * 8; // in bits
     cmd[11] = 0x00; // no truncate
-    memcpy(&cmd[12], uhf_tag_get_epc(uhf_tag), mask_length_bytes);
+    memcpy(&cmd[12], module->tid_bits ? module->tid : uhf_tag_get_epc(uhf_tag), mask_length_bytes);
     cmd[cmd_length - 2] = checksum(cmd + 1, cmd_length - 3);
     cmd[cmd_length - 1] = FRAME_END;
 
@@ -331,7 +454,37 @@ M100ResponseType m100_kill(M100Module* module, UHFTag* uhf_tag, uint32_t kill_pw
     M100ResponseType rp_type = setup_and_send_rx(module, cmd, length);
     if(rp_type != M100SuccessResponse) return rp_type;
     Buffer* buffer = module->uart->buffer;
-    if(buffer->data[2] == M100_CMD_ERROR) return m100_error_response(buffer, uhf_tag);
+    if(buffer->data[2] == M100_CMD_ERROR) return m100_error_response(module, buffer, uhf_tag);
+    return M100SuccessResponse;
+}
+
+M100ResponseType
+    m100_lock(M100Module* module, UHFTag* uhf_tag, WriteMask bank, M100LockAction action) {
+    // Two bits for each part of the memory: writing takes the password, and that never
+    // changes again. The action has 10 of them, below a mask of those that it sets.
+    static const uint8_t masks[] = {2, 2, 3, 3}, values[] = {2, 0, 3, 1};
+    const uint32_t bits = masks[action];
+    const uint32_t value = values[action];
+    const uint32_t parts = bank == WRITE_RFU ? 1 << 8 | 1 << 6 : // kill, access password
+                               bank == WRITE_EPC ? 1 << 4 :
+                           bank == WRITE_TID     ? 1 << 2 :
+                                                   1;
+    const uint32_t payload = bits * parts << 10 | value * parts;
+    uint8_t cmd[sizeof(CMD_LOCK_LABEL_DATA_STORE_DATA)];
+    size_t length = CMD_LOCK_LABEL_DATA_STORE.length;
+    memcpy(cmd, CMD_LOCK_LABEL_DATA_STORE.cmd, length);
+    cmd[5] = module->access_pwd >> 24;
+    cmd[6] = module->access_pwd >> 16;
+    cmd[7] = module->access_pwd >> 8;
+    cmd[8] = module->access_pwd;
+    cmd[9] = payload >> 16;
+    cmd[10] = payload >> 8;
+    cmd[11] = payload;
+    cmd[length - 2] = checksum(cmd + 1, length - 3);
+    M100ResponseType rp_type = setup_and_send_rx(module, cmd, length);
+    if(rp_type != M100SuccessResponse) return rp_type;
+    Buffer* buffer = module->uart->buffer;
+    if(buffer->data[2] == M100_CMD_ERROR) return m100_error_response(module, buffer, uhf_tag);
     return M100SuccessResponse;
 }
 
@@ -365,6 +518,15 @@ static void m100_put_address(
     cmd[13] = word_count & 0xFF;
 }
 
+void m100_get_answered_epc(const M100Module* module, UHFEpc* epc) {
+    const uint8_t* data = uhf_buffer_get_data(module->uart->buffer);
+    // payload: UL(1) + PC(2) + EPC + data
+    epc->size = MIN(data[M100_HEADER_SIZE] - 2, UHF_EPC_MAX_BYTES);
+    epc->pc = data[M100_HEADER_SIZE + 1] << 8 | data[M100_HEADER_SIZE + 2];
+    epc->crc = 0;
+    memcpy(epc->data, data + M100_HEADER_SIZE + 3, epc->size);
+}
+
 M100ResponseType m100_read_words(
     M100Module* module,
     UHFTag* uhf_tag,
@@ -386,23 +548,34 @@ M100ResponseType m100_read_words(
     Buffer* buffer = module->uart->buffer;
     uint8_t* data = uhf_buffer_get_data(buffer);
     if(data[2] == M100_CMD_ERROR) {
-        return m100_error_response(buffer, uhf_tag);
+        if(module->match_pc && buffer->size >= M100_FRAME_OVERHEAD + 4U &&
+           (uint16_t)(data[7] << 8 | data[8]) != uhf_tag->epc.pc) {
+            return M100ValidationFail;
+        }
+        // A tag's error to something else, like a write that was answered late
+        if(buffer->size > M100_FRAME_OVERHEAD && data[5] >= M100_ERROR_GEN2_READ &&
+           (data[5] & 0xF0) != M100_ERROR_GEN2_READ) {
+            return M100ValidationFail;
+        }
+        return m100_error_response(module, buffer, uhf_tag);
     }
 
     uint16_t payload_len = ((uint16_t)data[3] << 8) | data[4];
     // payload: UL(1) + PC(2) + EPC + data
-    size_t ptr_offset = M100_HEADER_SIZE + 3U + uhf_tag_get_epc_size(uhf_tag);
+    // (a tag selected by its TID can have any EPC, like half of a new one)
+    const bool by_tid = module->tid_bits && data[M100_HEADER_SIZE] >= 2;
+    const size_t epc_size = by_tid ? data[M100_HEADER_SIZE] - 2U : uhf_tag_get_epc_size(uhf_tag);
+    size_t ptr_offset = M100_HEADER_SIZE + 3U + epc_size;
     size_t frame_size = uhf_buffer_get_size(buffer);
     if(payload_len < ptr_offset - M100_HEADER_SIZE || ptr_offset + 2 > frame_size) {
         return M100ValidationFail;
     }
     // the select mask also matches longer EPCs that start the same: make sure that the
     // right tag answered (UL is the length of PC + EPC)
-    if(data[M100_HEADER_SIZE] != 2U + uhf_tag_get_epc_size(uhf_tag) ||
-       memcmp(
-           data + M100_HEADER_SIZE + 3U,
-           uhf_tag_get_epc(uhf_tag),
-           uhf_tag_get_epc_size(uhf_tag)) != 0) {
+    if((module->match_pc && (uint16_t)(data[6] << 8 | data[7]) != uhf_tag->epc.pc) ||
+       data[M100_HEADER_SIZE] != 2U + epc_size ||
+       (!by_tid &&
+        memcmp(data + M100_HEADER_SIZE + 3U, uhf_tag_get_epc(uhf_tag), epc_size) != 0)) {
         return M100ValidationFail;
     }
     size_t bank_data_length = payload_len - (ptr_offset - M100_HEADER_SIZE);
@@ -453,7 +626,7 @@ static M100ResponseType m100_write_words(
     M100ResponseType rp_type = setup_and_send_rx(module, cmd, cmd_length);
     if(rp_type != M100SuccessResponse) return rp_type;
     Buffer* buffer = module->uart->buffer;
-    if(buffer->data[2] == M100_CMD_ERROR) return m100_error_response(buffer, uhf_tag);
+    if(buffer->data[2] == M100_CMD_ERROR) return m100_error_response(module, buffer, uhf_tag);
     return M100SuccessResponse;
 }
 
@@ -473,14 +646,14 @@ M100ResponseType m100_write_label_data_storage(
     UHFTag* selected_tag,
     BankType bank,
     uint16_t source_address,
-    uint16_t word_limit) {
+    uint16_t word_limit,
+    uint16_t pc_flip) {
     if(bank == EPCBank) {
-        // CRC word, PC word, then EPC
         const UHFEpc* epc = &saved_tag->epc;
-        uint16_t crc = uhf_tag_get_epc_crc(selected_tag);
-        uint8_t data[4 + UHF_EPC_MAX_BYTES] = {crc >> 8, crc & 0xFF, epc->pc >> 8, epc->pc & 0xFF};
-        memcpy(data + 4, epc->data, epc->size);
-        return m100_write_words(module, selected_tag, bank, source_address, data, 4 + epc->size);
+        const uint16_t pc = epc->pc ^ pc_flip;
+        uint8_t data[2 + UHF_EPC_MAX_BYTES] = {pc >> 8, pc & 0xFF};
+        memcpy(data + 2, epc->data, epc->size);
+        return m100_write_words(module, selected_tag, bank, 1, data, 2 + epc->size);
     }
     const UHFBank* data = uhf_tag_get_bank(saved_tag, bank);
     size_t end = data->size;
@@ -497,6 +670,7 @@ void m100_multi_poll_start(M100Module* module, uint16_t rounds) {
     cmd[6] = (rounds >> 8) & 0xFF;
     cmd[7] = rounds & 0xFF;
     cmd[length - 2] = checksum(cmd + 1, length - 3);
+    if(module->may_have_reset) m100_restore(module);
     furi_stream_buffer_reset(module->uart->rx_stream);
     uhf_uart_send_wait(module->uart, cmd, length);
 }
@@ -505,6 +679,7 @@ M100ResponseType
     m100_multi_poll_next(M100Module* module, UHFEpc* epc, int8_t* rssi, uint32_t timeout_ms) {
     M100ResponseType rp_type = m100_receive_frame(module->uart, furi_get_tick(), timeout_ms);
     if(rp_type != M100SuccessResponse) return rp_type;
+    m100_expect_answer(module);
     Buffer* buffer = module->uart->buffer;
     if(buffer->data[2] == M100_CMD_ERROR) return M100NoTagResponse;
     if(buffer->data[1] != M100_TYPE_NOTIFICATION || buffer->data[2] != CMD_SINGLE_POLLING.cmd[2]) {
@@ -523,8 +698,12 @@ bool m100_multi_poll_stop(M100Module* module) {
         // tag notifications already in flight arrive before the stop reply
         for(;;) {
             M100ResponseType rp_type = m100_receive_frame(uart, start_tick, M100_REPLY_TIMEOUT_MS);
-            if(rp_type == M100EmptyResponse) break;
+            if(rp_type == M100EmptyResponse) {
+                m100_count_unheard(module, start_tick);
+                break;
+            }
             if(rp_type != M100SuccessResponse) continue;
+            m100_expect_answer(module);
             uint8_t* data = uart->buffer->data;
             if(data[1] == M100_TYPE_RESPONSE && data[2] == CMD_STOP_MULTIPLE_POLLING.cmd[2]) {
                 stopped = true;
@@ -536,7 +715,7 @@ bool m100_multi_poll_stop(M100Module* module) {
     return stopped;
 }
 
-void m100_set_baudrate(M100Module* module, uint32_t baudrate) {
+static void m100_send_baudrate(M100Module* module, uint32_t baudrate) {
     size_t length = CMD_SET_COMMUNICATION_BAUD_RATE.length;
     uint8_t cmd[length];
     memcpy(cmd, CMD_SET_COMMUNICATION_BAUD_RATE.cmd, length);
@@ -548,6 +727,20 @@ void m100_set_baudrate(M100Module* module, uint32_t baudrate) {
     uhf_uart_send_wait(module->uart, cmd, length);
     uhf_uart_set_baudrate(module->uart, baudrate);
     module->uart->baudrate = baudrate;
+}
+
+bool m100_set_baudrate(M100Module* module, uint32_t baudrate) {
+    const uint32_t old_baudrate = module->uart->baudrate;
+    const bool finds_baudrate = module->finds_baudrate;
+    module->finds_baudrate = true;
+    m100_send_baudrate(module, baudrate);
+    bool done = false;
+    for(size_t i = 0; i < M100_REPLY_TRIES && !done; i++) {
+        done = m100_get_transmitting_power(module);
+    }
+    module->finds_baudrate = finds_baudrate;
+    if(!done) uhf_uart_set_baudrate(module->uart, old_baudrate);
+    return done;
 }
 
 uint32_t m100_get_baudrate(M100Module* module) {

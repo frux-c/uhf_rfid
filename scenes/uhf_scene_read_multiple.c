@@ -18,6 +18,8 @@ static void uhf_scene_read_multiple_worker_callback(UHFWorkerEvent event, void* 
     UHFApp* uhf_app = ctx;
     if(event == UHFWorkerEventCardDetected) {
         view_dispatcher_send_custom_event(uhf_app->view_dispatcher, UHFCustomEventTagListChanged);
+    } else if(event == UHFWorkerEventNoModule) {
+        view_dispatcher_send_custom_event(uhf_app->view_dispatcher, UHFCustomEventWorkerNoModule);
     }
 }
 
@@ -102,6 +104,16 @@ bool uhf_scene_read_multiple_on_event(void* ctx, SceneManagerEvent event) {
             }
             uhf_tag_list_view_refresh(uhf_app->tag_list_view);
             consumed = true;
+        } else if(event.event == UHFCustomEventWorkerNoModule) {
+            uhf_blink_stop(uhf_app);
+            notification_message(uhf_app->notifications, &sequence_error);
+            consumed = true;
+            if(uhf_ask_retry_module(uhf_app, NULL)) {
+                uhf_worker_stop(uhf_app->worker);
+                uhf_scene_read_multiple_scan(uhf_app);
+            } else if(!uhf_tag_list_get_count(uhf_app->worker->tag_list)) {
+                consumed = scene_manager_previous_scene(uhf_app->scene_manager);
+            } // else the tags found so far stay, to be opened and saved
         } else if(event.event == UHFCustomEventTagListSave) {
             if(uhf_scene_read_multiple_check(uhf_app)) {
                 scene_manager_set_scene_state(

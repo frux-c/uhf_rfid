@@ -19,30 +19,55 @@ typedef struct {
     uint32_t moving; // length of one pass in ms, 0 if it lies still
     uint8_t lost_write_replies; // the next writes work, but nobody hears about it
     bool tid_locked; // refuses writes to the TID
+    bool tid_changes; // like a Higgs 3: two bytes after the serial number differ from read to read
     bool tid_ignores_writes; // claims success and changes nothing
     bool epc_ignores_writes;
+    bool keeps_umi; // the UMI bit of its PC is like any other
+    bool fixed_umi; // that never changes
+    bool umi_silent; // like a Higgs 3: no answer to a PC with another one, and it changes nothing
+    uint16_t umi_word; // it is set if the first User word has any of these; 0: if there is a bank
+    uint8_t late_umi; // it takes this many reads of the EPC bank until a new one shows
+    uint8_t pending; // how many are left
+    uint16_t pending_pc;
+    bool lock_silent; // like a Higgs 3: does what a lock command says, but nobody hears about it
+    uint8_t unheard; // percent of the writes and locks that don't reach it, though reads do
+    uint8_t shy; // percent of its refusals that nobody hears
+    uint8_t stray_denials; // percent of the commands where it denies the right password
+    uint8_t write_denials; // the same for writes only, which take more power
+    uint8_t max_write_words; // of one write; longer ones get no answer
+    bool checks_crc; // refuses a write to the EPC bank with another CRC than it has (Higgs 3)
+    bool epc_takes_user; // an EPC of more than 96 bits goes to the end of the User bank (Higgs 3)
+    bool dies_always; // after dies_after it takes no more writes
+    bool deaf; // to writes
+    bool accepts_same; // says yes to writes of what is there already, even if locked
     bool kill_reply_lost;
     uint16_t min_write_power; // says no to writes below that
     uint16_t weak_below; // says that it needs more power for writes below that
     uint8_t dies_after; // words of the next EPC write, then it loses power for a moment
+    uint8_t dies_in_rfu; // the same for the RFU bank
     bool user_ends_early; // claims success past word 32 and changes nothing
     bool short_reads; // answers with fewer words than asked for
     bool rfu_unreadable; // read protected
     bool rfu_end_locked; // says locked past the end of the RFU bank, like the UCODE 9
     bool locked; // writes, and reading the RFU bank, take its access password
+    uint16_t locks; // the same for each part, as set by lock commands: 10 bits of Gen2
     uint16_t sensor_code; // NMV2D: word 8 of the RFU bank; 0 if there is no sensor
     // what the module did to it
-    size_t reads, writes, led_reads, kill_tries;
+    size_t reads, writes, led_reads, kill_tries, lock_tries;
+    size_t changes; // writes that weren't of what was there already
     uint32_t first_read_at;
 } SimTag;
 
-#define SIM_MAX_TAGS 40
+#define SIM_MAX_TAGS 80
 
 typedef struct {
     // the module
     bool missing;
     uint32_t boots_at; // silent before this tick
+    uint32_t resets_at; // loses its power for a moment at this tick, 0 for never
+    bool was_reset;
     uint32_t baudrate;
+    uint32_t max_baudrate; // does nothing when asked for more
     uint8_t region;
     uint16_t power;
     uint8_t query_q;
@@ -50,11 +75,13 @@ typedef struct {
     bool hides_region; // no answer when asked for it
     uint8_t channel; // unless it hops
     uint8_t mask[UHF_EPC_MAX_BYTES];
-    size_t mask_size;
+    size_t mask_bits;
+    bool mask_tid; // the mask is for the TID instead of the EPC
     bool by_flag, only_flagged; // how the last select and query settings pick a tag
     bool polling;
     // the serial line: percent of the replies that get lost, or arrive with a wrong byte
     uint8_t lost, damaged;
+    bool hold_read; // the next answer to a read or lock comes with the one after it
     uint8_t strays; // percent of the reads that another tag than the selected one answers
     // what the tests look at
     uint16_t polled_at_power; // at the last inventory
@@ -71,6 +98,9 @@ extern Sim sim;
 
 /** Called whenever time passes during a run, if set. Returning true stops the run. */
 extern bool (*sim_watch)(UHFWorker* worker);
+
+/** Have a tag show this PC. */
+void sim_set_pc(SimTag* tag, uint16_t pc);
 
 /** Start over with a module that has been on for a while, and no tags. */
 void sim_reset(void);

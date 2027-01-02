@@ -5,6 +5,7 @@
 // MDID is bits 0x0B-0x13 of the TID; the 3 bits above it are XTID/security/file flags
 #define UHF_TID_MDID_MASK  0x1FF
 
+#define UHF_MDID_ALIEN   0x003
 #define UHF_MDID_KILOWAY 0x01D
 #define UHF_MDID_WVB     0x019 // CPA Wernher von Braun, maker of the NMV2D
 
@@ -24,12 +25,17 @@ const char* uhf_tag_chip_model(uint16_t mdid, uint16_t tmn) {
     return NULL;
 }
 
-bool uhf_tag_get_chip(UHFTag* uhf_tag, UHFTagChip* chip) {
-    const uint8_t* tid = uhf_tag_get_tid(uhf_tag);
-    if(uhf_tag_get_tid_size(uhf_tag) < 4 || tid[0] != UHF_TID_CLASS_GEN2) return false;
+static bool uhf_tag_chip_from_tid(const UHFBank* bank, UHFTagChip* chip) {
+    const uint8_t* tid = bank->data;
+    if(bank->size < 4 || tid[0] != UHF_TID_CLASS_GEN2) return false;
 
     chip->mdid = (((uint16_t)tid[1] << 4) | (tid[2] >> 4)) & UHF_TID_MDID_MASK;
     chip->tmn = ((uint16_t)(tid[2] & 0x0F) << 8) | tid[3];
+    return true;
+}
+
+bool uhf_tag_get_chip(UHFTag* uhf_tag, UHFTagChip* chip) {
+    if(!uhf_tag_chip_from_tid(&uhf_tag->tid, chip)) return false;
     chip->vendor = uhf_tag_chip_vendor(chip->mdid);
     chip->model = uhf_tag_chip_model(chip->mdid, chip->tmn);
     return true;
@@ -42,6 +48,11 @@ const char* uhf_tag_chip_short_name(const UHFTagChip* chip) {
 bool uhf_tag_chip_has_led(const UHFTagChip* chip) {
     return chip->mdid == UHF_MDID_KILOWAY &&
            (chip->tmn == 0x012 || chip->tmn == 0x016 || chip->tmn == 0x211);
+}
+
+bool uhf_tag_chip_is_higgs3(const UHFBank* tid) {
+    UHFTagChip chip;
+    return uhf_tag_chip_from_tid(tid, &chip) && chip.mdid == UHF_MDID_ALIEN && chip.tmn == 0x412;
 }
 
 bool uhf_tag_chip_has_temperature(const UHFTagChip* chip) {

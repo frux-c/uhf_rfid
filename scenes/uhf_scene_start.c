@@ -34,13 +34,19 @@ void uhf_scene_start_on_enter(void* ctx) {
 
     submenu_set_selected_item(
         submenu, scene_manager_get_scene_state(uhf_app->scene_manager, UHFSceneStart));
+    uhf_show_module_status(uhf_app, true);
     view_dispatcher_switch_to_view(uhf_app->view_dispatcher, UHFViewMenu);
 }
 
 bool uhf_scene_start_on_event(void* ctx, SceneManagerEvent event) {
     UHFApp* uhf_app = ctx;
     bool consumed = false;
-    if(event.type == SceneManagerEventTypeCustom) {
+    if(event.type == SceneManagerEventTypeBack) {
+        // the first scene was only there to check for the module
+        scene_manager_stop(uhf_app->scene_manager);
+        view_dispatcher_stop(uhf_app->view_dispatcher);
+        consumed = true;
+    } else if(event.type == SceneManagerEventTypeCustom) {
         if(event.event == SubmenuIndexRead) {
             scene_manager_set_scene_state(uhf_app->scene_manager, UHFSceneStart, SubmenuIndexRead);
             scene_manager_set_scene_state(
@@ -66,7 +72,7 @@ bool uhf_scene_start_on_event(void* ctx, SceneManagerEvent event) {
                 uhf_app->scene_manager, UHFSceneStart, SubmenuIndexCreate);
             UHFTag* uhf_tag = uhf_tag_alloc();
             uhf_editor_make_blank(uhf_tag);
-            uhf_app->new_tag_unsaved = false;
+            uhf_app->tag_unsaved = false;
             uhf_tag_wrapper_set_tag(uhf_app->uhf_device->uhf_tag_wrapper, uhf_tag);
             consumed = uhf_open_tag_menu_item(uhf_app, UHFTagMenuEdit);
         } else if(event.event == SubmenuIndexSettings) {
@@ -82,4 +88,5 @@ bool uhf_scene_start_on_event(void* ctx, SceneManagerEvent event) {
 void uhf_scene_start_on_exit(void* ctx) {
     UHFApp* uhf_app = ctx;
     submenu_reset(uhf_app->submenu);
+    uhf_show_module_status(uhf_app, false);
 }

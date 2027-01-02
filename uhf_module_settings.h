@@ -12,8 +12,9 @@ typedef enum {
     WR_KOREA = 6 // Freq_CH-917.1M
 } WorkingRegion;
 
-// UHF module baudrates
-static const uint32_t BAUD_RATES[] = {9600, 19200, 115200};
+// UHF module baudrates. At 230400 the module didn't answer any more until it lost power.
+#define UHF_FAST_BAUDRATE 384000
+static const uint32_t BAUD_RATES[] = {9600, 19200, 115200, UHF_FAST_BAUDRATE};
 static const uint8_t BAUD_RATES_COUNT = sizeof(BAUD_RATES) / sizeof(BAUD_RATES[0]);
 // RF Power Setting
 // Transmit power in dBm (the M100 accepts up to 26 dBm). Higher power draws more
@@ -31,4 +32,5 @@ typedef struct {
     bool read_banks; // multi-reads also read the other banks of the tags they find
     uint8_t power; // in dBm; 0 until the user picks one, which leaves it to the module
     uint8_t region; // WorkingRegion, 0 likewise
+    bool fast_baud; // switch the module to UHF_FAST_BAUDRATE; the others aren't kept
 } UHFSettings;

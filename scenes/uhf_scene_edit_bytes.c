@@ -11,7 +11,7 @@ static const char* const uhf_scene_edit_bytes_headers[] = {
     [UHFEditKillPwd] = "Kill password",
     [UHFEditAccessPwd] = "Access password",
     [UHFEditTidSerial] = "Serial number",
-    [UHFEditUsedPwd] = "Access password",
+    [UHFEditUsedPwd] = "Enter the password in hex",
     [UHFEditUsedKillPwd] = "Kill password (not 0)",
 };
 
@@ -40,6 +40,8 @@ static bool uhf_scene_edit_bytes_use_password(UHFApp* uhf_app) {
     uhf_app->worker->access_pwd = uhf_pwd_to_number(uhf_app->editor.used_pwd);
     if(scene_manager_has_previous_scene(scene_manager, UHFSceneWriteTag)) {
         scene_manager_set_scene_state(scene_manager, UHFSceneWriteTag, UHFWriteStepWrite);
+    } else if(scene_manager_has_previous_scene(scene_manager, UHFSceneLockTag)) {
+        scene_manager_set_scene_state(scene_manager, UHFSceneLockTag, UHFWriteStepWrite);
     } else if(scene_manager_has_previous_scene(scene_manager, UHFSceneReadTagSuccess)) {
         scene_manager_set_scene_state(scene_manager, UHFSceneReadTag, UHFReadModeUnlock);
         return scene_manager_search_and_switch_to_previous_scene(scene_manager, UHFSceneReadTag);
@@ -60,7 +62,7 @@ static bool uhf_scene_edit_bytes_check_pc(UHFApp* uhf_app) {
     snprintf(
         text,
         sizeof(text),
-        "%02X%02X means %u bytes, not %u\nFix: PC becomes %04X\nKeep: EPC becomes %u bytes",
+        "%02X%02X means %u bytes, not %u\nFix PC: set it to %04X\nChange EPC: to %u bytes",
         editor->bytes[0],
         editor->bytes[1],
         pc_words * 2,
@@ -70,7 +72,7 @@ static bool uhf_scene_edit_bytes_check_pc(UHFApp* uhf_app) {
     DialogMessage* message = dialog_message_alloc();
     dialog_message_set_header(message, "PC Doesn't Fit EPC", 2, 2, AlignLeft, AlignTop);
     dialog_message_set_text(message, text, 2, 14, AlignLeft, AlignTop);
-    dialog_message_set_buttons(message, "Keep", NULL, "Fix");
+    dialog_message_set_buttons(message, "Change EPC", NULL, "Fix PC");
     DialogMessageButton button = dialog_message_show(uhf_app->uhf_device->dialogs, message);
     dialog_message_free(message);
     if(button == DialogMessageButtonRight) uhf_editor_fix_pc(editor);
@@ -94,6 +96,10 @@ bool uhf_scene_edit_bytes_on_event(void* ctx, SceneManagerEvent event) {
         return scene_manager_previous_scene(uhf_app->scene_manager);
     }
     notification_message(uhf_app->notifications, &sequence_error); // out of range
+    if(uhf_app->editor.target == UHFEditUsedKillPwd) {
+        uhf_show_message(
+            uhf_app, &I_WarningDolphinFlip_45x42, "Password Is 0", "That can't kill\na tag", NULL);
+    }
     return true;
 }
 

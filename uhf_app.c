@@ -86,6 +86,47 @@ void uhf_tick_event_callback(void* ctx) {
     scene_manager_handle_tick_event(uhf_app->scene_manager);
 }
 
+typedef struct {
+    bool show;
+    bool ready;
+    char name[9]; // of the module
+} UHFStatusModel;
+
+static void uhf_status_draw_callback(Canvas* canvas, void* _model) {
+    const UHFStatusModel* model = _model;
+    if(!model->show) return;
+    const char* text = model->ready ? model->name : "No module";
+    canvas_set_font(canvas, FontSecondary);
+    canvas_set_color(canvas, ColorXOR); // the menu item below may be the selected one
+    canvas_draw_str_aligned(canvas, 119, 12, AlignRight, AlignBottom, text);
+    if(model->ready) {
+        const int32_t x = 119 - canvas_string_width(canvas, text) - 10;
+        canvas_draw_line(canvas, x, 8, x + 2, 10);
+        canvas_draw_line(canvas, x + 3, 9, x + 6, 6);
+    }
+    canvas_set_color(canvas, ColorBlack);
+}
+
+bool uhf_get_module_name(UHFApp* uhf_app, char* name, size_t size) {
+    // like "M100 26dBm V1.0"; all of it is in Settings, Module Info
+    const char* version = uhf_app->worker->module->info->hw_version;
+    if(!uhf_app->worker->ready || !version) return false;
+    strlcpy(name, version, size);
+    name[strcspn(name, " ")] = '\0';
+    return true;
+}
+
+void uhf_show_module_status(UHFApp* uhf_app, bool show) {
+    with_view_model(
+        uhf_app->status_view,
+        UHFStatusModel * model,
+        {
+            model->show = show;
+            model->ready = uhf_get_module_name(uhf_app, model->name, sizeof(model->name));
+        },
+        true);
+}
+
 UHFApp* uhf_alloc() {
     UHFApp* uhf_app = (UHFApp*)malloc(sizeof(UHFApp));
     uhf_app->view_dispatcher = view_dispatcher_alloc();
@@ -128,8 +169,14 @@ UHFApp* uhf_alloc() {
 
     // Submenu
     uhf_app->submenu = submenu_alloc();
+    uhf_app->status_view = view_alloc();
+    view_allocate_model(uhf_app->status_view, ViewModelTypeLocking, sizeof(UHFStatusModel));
+    view_set_draw_callback(uhf_app->status_view, uhf_status_draw_callback);
+    uhf_app->menu_stack = view_stack_alloc();
+    view_stack_add_view(uhf_app->menu_stack, submenu_get_view(uhf_app->submenu));
+    view_stack_add_view(uhf_app->menu_stack, uhf_app->status_view);
     view_dispatcher_add_view(
-        uhf_app->view_dispatcher, UHFViewMenu, submenu_get_view(uhf_app->submenu));
+        uhf_app->view_dispatcher, UHFViewMenu, view_stack_get_view(uhf_app->menu_stack));
 
     // Popup
     uhf_app->popup = popup_alloc();
@@ -170,6 +217,10 @@ UHFApp* uhf_alloc() {
         UHFViewTagList,
         uhf_tag_list_view_get_view(uhf_app->tag_list_view));
 
+    // Progress of the writable check
+    uhf_app->check_view = uhf_check_view_alloc();
+    view_dispatcher_add_view(uhf_app->view_dispatcher, UHFViewCheck, uhf_app->check_view);
+
     return uhf_app;
 }
 
@@ -178,6 +229,10 @@ void uhf_free(UHFApp* uhf_app) {
 
     // Submenu
     view_dispatcher_remove_view(uhf_app->view_dispatcher, UHFViewMenu);
+    view_stack_remove_view(uhf_app->menu_stack, uhf_app->status_view);
+    view_stack_remove_view(uhf_app->menu_stack, submenu_get_view(uhf_app->submenu));
+    view_stack_free(uhf_app->menu_stack);
+    view_free(uhf_app->status_view);
     submenu_free(uhf_app->submenu);
 
     // Popup
@@ -207,6 +262,10 @@ void uhf_free(UHFApp* uhf_app) {
     // Multi-read tag list (before the worker, which owns the list it shows)
     view_dispatcher_remove_view(uhf_app->view_dispatcher, UHFViewTagList);
     uhf_tag_list_view_free(uhf_app->tag_list_view);
+
+    // Progress of the writable check
+    view_dispatcher_remove_view(uhf_app->view_dispatcher, UHFViewCheck);
+    view_free(uhf_app->check_view);
 
     // Variable Item List
     view_dispatcher_remove_view(uhf_app->view_dispatcher, UHFViewVariableItemList);
@@ -309,8 +368,35 @@ DialogMessageButton
     uhf_ask(UHFApp* uhf_app, const char* question, const char* left, const char* right) {
     DialogMessage* message = dialog_message_alloc();
     dialog_message_set_header(message, question, 6, 28, AlignLeft, AlignCenter);
-    dialog_message_set_icon(message, &I_WarningDolphinFlip_45x42, 83, 10);
+    dialog_message_set_icon(message, &I_DolphinAsk_60x54, 68, 0);
     dialog_message_set_buttons(message, left, NULL, right);
+    DialogMessageButton button = dialog_message_show(uhf_app->uhf_device->dialogs, message);
+    dialog_message_free(message);
+    return button;
+}
+
+DialogMessageButton uhf_show_step(
+    UHFApp* uhf_app,
+    const Icon* icon,
+    const char* header,
+    const char* text,
+    const char* left,
+    const char* action) {
+    DialogMessage* message = dialog_message_alloc();
+    if(text) {
+        dialog_message_set_header(message, header, 3, 3, AlignLeft, AlignTop);
+        uint8_t y = strchr(header, '\n') ? 29 : 18; // below the header
+        dialog_message_set_text(message, text, 3, y, AlignLeft, AlignTop);
+    } else {
+        dialog_message_set_header(message, header, 6, 28, AlignLeft, AlignCenter);
+    }
+    // above the buttons, if it is small enough
+    if(icon) {
+        uint8_t height = icon_get_height(icon);
+        dialog_message_set_icon(
+            message, icon, 128 - icon_get_width(icon), height < 52 ? 52 - height : 0);
+    }
+    dialog_message_set_buttons(message, left, left || action ? NULL : "OK", action);
     DialogMessageButton button = dialog_message_show(uhf_app->uhf_device->dialogs, message);
     dialog_message_free(message);
     return button;
@@ -322,24 +408,73 @@ bool uhf_show_message(
     const char* header,
     const char* text,
     const char* action) {
-    DialogMessage* message = dialog_message_alloc();
-    if(text) {
-        dialog_message_set_header(message, header, 3, 3, AlignLeft, AlignTop);
-        uint8_t y = strchr(header, '\n') ? 29 : 18; // below the header
-        dialog_message_set_text(message, text, 3, y, AlignLeft, AlignTop);
+    return uhf_show_step(uhf_app, icon, header, text, action ? "Back" : NULL, action) ==
+           DialogMessageButtonRight;
+}
+
+void uhf_worker_event_callback(UHFWorkerEvent event, void* ctx) {
+    UHFApp* uhf_app = ctx;
+    if(event == UHFWorkerEventAborted) return;
+    view_dispatcher_send_custom_event(
+        uhf_app->view_dispatcher,
+        event == UHFWorkerEventSuccess    ? UHFCustomEventWorkerExit :
+        event == UHFWorkerEventManyTags   ? UHFCustomEventWorkerManyTags :
+        event == UHFWorkerEventNoAnswer   ? UHFCustomEventWorkerNoAnswer :
+        event == UHFWorkerEventLocked     ? UHFCustomEventWorkerLocked :
+        event == UHFWorkerEventNoPassword ? UHFCustomEventWorkerNoPassword :
+        event == UHFWorkerEventSamePc     ? UHFCustomEventWorkerSamePc :
+        event == UHFWorkerEventWrongTag   ? UHFCustomEventWorkerWrongTag :
+        event == UHFWorkerEventNoModule   ? UHFCustomEventWorkerNoModule :
+                                            UHFCustomEventWorkerFail);
+}
+
+bool uhf_show_worker_error(UHFApp* uhf_app, uint32_t event) {
+    if(event == UHFCustomEventWorkerManyTags) {
+        uhf_show_message(
+            uhf_app, &I_WarningDolphinFlip_45x42, "Several Tags", "Move the\nothers away", NULL);
+    } else if(event == UHFCustomEventWorkerNoAnswer) {
+        uhf_show_message(
+            uhf_app, &I_DolphinCry_49x54, "No Answer", "Move closer,\nread it again", NULL);
+    } else if(event == UHFCustomEventWorkerWrongTag) {
+        uhf_show_message(uhf_app, &I_DolphinMad_66x47, "Wrong Tag", "Nothing\nchanged", NULL);
+    } else if(event == UHFCustomEventWorkerNoModule) {
+        uhf_show_message(uhf_app, &I_DolphinCry_49x54, "No Module", "Check wiring\nand 5V", NULL);
     } else {
-        dialog_message_set_header(message, header, 6, 28, AlignLeft, AlignCenter);
+        return false;
     }
-    // in the corner, or above the button if there is one
-    uint8_t bottom = action ? 52 : 64;
-    uint8_t height = icon_get_height(icon);
-    dialog_message_set_icon(
-        message, icon, 128 - icon_get_width(icon), bottom > height ? bottom - height : 0);
-    dialog_message_set_buttons(message, "Back", NULL, action);
-    bool confirmed = dialog_message_show(uhf_app->uhf_device->dialogs, message) ==
-                     DialogMessageButtonRight;
-    dialog_message_free(message);
-    return confirmed;
+    return true;
+}
+
+bool uhf_ask_retry(UHFApp* uhf_app, const Icon* icon, const char* header, const char* text) {
+    return uhf_show_step(uhf_app, icon, header, text, "Retry", NULL) == DialogMessageButtonLeft;
+}
+
+bool uhf_ask_retry_many(UHFApp* uhf_app) {
+    return uhf_ask_retry(
+        uhf_app, &I_WarningDolphinFlip_45x42, "Several Tags", "Move the\nothers away");
+}
+
+bool uhf_ask_retry_module(UHFApp* uhf_app, const char* text) {
+    return uhf_ask_retry(
+        uhf_app, &I_DolphinCry_49x54, "No Module", text ? text : "Check wiring\nand 5V");
+}
+
+void uhf_warn_not_put_back(UHFApp* uhf_app) {
+    UHFWorker* worker = uhf_app->worker;
+    if(!worker->not_put_back) return;
+    worker->not_put_back = false;
+    static const char* const banks[] = {
+        [RFUBank] = "RFU", [EPCBank] = "EPC", [TIDBank] = "TID", [UserBank] = "User"};
+    char text[40];
+    snprintf(
+        text,
+        sizeof(text),
+        "%s word %u\nwas %04X.\nWrite it back",
+        banks[worker->changed_bank],
+        worker->changed_address,
+        worker->changed_from);
+    notification_message(uhf_app->notifications, &sequence_error);
+    uhf_show_message(uhf_app, &I_WarningDolphinFlip_45x42, "Tag Changed", text, NULL);
 }
 
 void uhf_show_loading_popup(void* ctx, bool show) {
@@ -368,6 +503,11 @@ int32_t uhf_app_main(void* ctx) {
     // enter app
     scene_manager_next_scene(uhf_app->scene_manager, UHFSceneModuleInfo);
     view_dispatcher_run(uhf_app->view_dispatcher);
+    // A module that keeps its power also keeps the baud rate, and other apps don't expect that
+    uhf_worker_stop(uhf_app->worker);
+    if(m100_get_baudrate(uhf_app->worker->module) == UHF_FAST_BAUDRATE) {
+        m100_set_baudrate(uhf_app->worker->module, UHF_UART_DEFAULT_BAUDRATE);
+    }
     // disable 5v pin if enabled by app
     if(is_5v_enabled_by_app) {
         furi_hal_power_disable_otg();
